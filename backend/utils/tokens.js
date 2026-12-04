@@ -66,25 +66,28 @@ function hashToken(token) {
   return crypto.createHash('sha256').update(String(token)).digest('hex');
 }
 
-function getRefreshCookieOptions() {
-  const isProd = env.isProduction;
-  return {
+function buildBaseRefreshCookieOptions() {
+  const options = {
     httpOnly: true,
-    secure: isProd,
-    sameSite: isProd ? 'strict' : 'lax',
+    secure: env.cookieSecure,
+    sameSite: env.cookieSameSite,
     path: '/api/auth',
+  };
+  if (env.cookieDomain) {
+    options.domain = env.cookieDomain;
+  }
+  return options;
+}
+
+function getRefreshCookieOptions() {
+  return {
+    ...buildBaseRefreshCookieOptions(),
     maxAge: 7 * 24 * 60 * 60 * 1000,
   };
 }
 
 function getClearRefreshCookieOptions() {
-  const isProd = env.isProduction;
-  return {
-    httpOnly: true,
-    secure: isProd,
-    sameSite: isProd ? 'strict' : 'lax',
-    path: '/api/auth',
-  };
+  return buildBaseRefreshCookieOptions();
 }
 
 module.exports = {

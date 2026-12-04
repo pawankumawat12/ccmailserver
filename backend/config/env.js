@@ -6,6 +6,14 @@ function toBool(val, fallback = false) {
   return String(val).trim().toLowerCase() === 'true';
 }
 
+function toOptionalBool(val) {
+  if (val === undefined || val === null) return null;
+  const normalized = String(val).trim().toLowerCase();
+  if (normalized === 'true') return true;
+  if (normalized === 'false') return false;
+  return null;
+}
+
 function toNum(val, fallback) {
   if (val === undefined || val === null || String(val).trim() === '') return fallback;
   const parsed = Number(val);
@@ -17,13 +25,46 @@ function toStr(val, fallback = '') {
   return String(val).trim();
 }
 
+function parseAllowedOrigins(raw) {
+  const origins = String(raw || '')
+    .split(',')
+    .map((item) => item.trim().replace(/\/+$/, ''))
+    .filter(Boolean);
+  const unique = [...new Set(origins)];
+  return unique.length ? unique : ['http://localhost:3000'];
+}
+
+function resolveCookieSameSite(val) {
+  const normalized = toStr(val, 'lax').toLowerCase();
+  if (normalized === 'lax' || normalized === 'strict' || normalized === 'none') {
+    return normalized;
+  }
+  return 'lax';
+}
+
 const nodeEnv = toStr(process.env.NODE_ENV, 'development');
+const isProduction = nodeEnv === 'production';
+const allowedOrigins = parseAllowedOrigins(process.env.CLIENT_URL);
+const cookieSameSite = resolveCookieSameSite(process.env.COOKIE_SAME_SITE);
+const explicitCookieSecure = toOptionalBool(process.env.COOKIE_SECURE);
+const allOriginsHttps = allowedOrigins.every((origin) => origin.toLowerCase().startsWith('https://'));
+const cookieSecure =
+  cookieSameSite === 'none'
+    ? true
+    : explicitCookieSecure !== null
+      ? explicitCookieSecure
+      : isProduction && allOriginsHttps;
 
 const env = Object.freeze({
   nodeEnv,
-  isProduction: nodeEnv === 'production',
+  isProduction,
   port: toNum(process.env.PORT, 5000),
-  clientUrl: toStr(process.env.CLIENT_URL, 'http://localhost:3000'),
+  clientUrl: allowedOrigins[0],
+  allowedOrigins,
+  corsOrigin: allowedOrigins.length === 1 ? allowedOrigins[0] : allowedOrigins,
+  cookieSecure,
+  cookieSameSite,
+  cookieDomain: toStr(process.env.COOKIE_DOMAIN),
   mongoUri: toStr(process.env.MONGO_URI, 'mongodb://127.0.0.1:27017/mailserver'),
 
   jwtAccessSecret: toStr(process.env.JWT_ACCESS_SECRET || process.env.JWT_SECRET),
