@@ -643,17 +643,14 @@ export default function GmailStyleMailPage() {
     setSendingQuickReply(true);
     try {
       const isAdminUser = user?.role === 'admin';
-      const activeMailboxes = isAdminUser
-        ? mailboxes.filter((mb) => mb.isPrimaryAdmin || !mb.hasLoginAccount)
-        : mailboxes;
       const canUseEmailMailbox =
-        activeMailboxes.some((m) => m.address === selectedEmail.mailboxAddress) ||
+        mailboxes.some((m) => m.address === selectedEmail.mailboxAddress) ||
         (isAdminUser &&
           user?.email &&
           selectedEmail.mailboxAddress === user.email.toLowerCase());
       const replyFrom = canUseEmailMailbox
         ? selectedEmail.mailboxAddress
-        : activeMailboxes[0]?.address || user?.email || `admin@${domains[0]?.domain || 'local.test'}`;
+        : mailboxes[0]?.address || user?.email || `admin@${domains[0]?.domain || 'local.test'}`;
       await mailApi.send({
         fromAddress: replyFrom,
         to: selectedEmail.from?.address,
@@ -709,16 +706,14 @@ export default function GmailStyleMailPage() {
   }
 
   const isAdmin = user?.role === 'admin';
-  const baseOwnMailboxes = isAdmin
-    ? mailboxes.filter((mb) => mb.isPrimaryAdmin || !mb.hasLoginAccount)
-    : mailboxes;
   const hasAdminSelf =
     isAdmin &&
     user?.email &&
-    baseOwnMailboxes.some((mb) => mb.address === user.email.toLowerCase());
-  const ownMailboxes =
+    mailboxes.some((mb) => mb.address === user.email.toLowerCase());
+  const allSidebarMailboxes =
     isAdmin && user?.email && !hasAdminSelf
       ? [
+          ...mailboxes,
           {
             id: `admin-self-${user.id || 'account'}`,
             address: user.email,
@@ -727,17 +722,8 @@ export default function GmailStyleMailPage() {
             isPrimaryAdmin: true,
             hasLoginAccount: true,
           },
-          ...baseOwnMailboxes,
         ]
-      : baseOwnMailboxes;
-  const allSidebarMailboxes = isAdmin
-    ? [
-        ...ownMailboxes,
-        ...mailboxes.filter(
-          (mb) => !ownMailboxes.some((own) => own.address === mb.address)
-        ),
-      ]
-    : mailboxes;
+      : mailboxes;
   const visibleSidebarMailboxes =
     domainFilter === 'all'
       ? allSidebarMailboxes
@@ -1066,37 +1052,18 @@ export default function GmailStyleMailPage() {
                   </div>
                 ) : (
                   visibleSidebarMailboxes.map((mb) => {
-                    const isPrivateMember =
-                      isAdmin && !mb.isPrimaryAdmin && Boolean(mb.hasLoginAccount);
-                    const bucket = isPrivateMember
-                      ? null
-                      : stats.mailboxes?.find((sb) => sb.address === mb.address);
+                    const bucket = stats.mailboxes?.find((sb) => sb.address === mb.address);
                     return (
                       <button
                         key={mb.id}
                         onClick={() => {
-                          if (isPrivateMember) {
-                            setComposeDraft({
-                              fromAddress: ownMailboxes[0]?.address || user.email || '',
-                              to: mb.address,
-                              subject: '',
-                              text: '',
-                            });
-                            setShowCompose(true);
-                            setMobileSidebarOpen(false);
-                            return;
-                          }
                           setMailboxFilter((cur) => (cur === mb.address ? 'all' : mb.address));
                           setSelectedEmail(null);
                           setMobileSidebarOpen(false);
                         }}
-                        title={
-                          isPrivateMember
-                            ? `Private user mailbox — click to compose mail to ${mb.address}`
-                            : `Filter mails for ${mb.address}`
-                        }
+                        title={`Filter mails for ${mb.address}`}
                         className={`flex w-full items-center justify-between rounded-full px-3 py-1.5 text-xs transition ${
-                          !isPrivateMember && mailboxFilter === mb.address
+                          mailboxFilter === mb.address
                             ? isDarkShell
                               ? 'bg-white/25 font-semibold text-white'
                               : 'bg-[#e8f0fe] font-semibold text-[#0b57d0]'
@@ -1104,30 +1071,18 @@ export default function GmailStyleMailPage() {
                         }`}
                       >
                         <span className="truncate">{mb.address}</span>
-                        {isPrivateMember ? (
+                        {bucket && (
                           <span
-                            className={`ml-2 shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium ${
-                              isDarkShell
-                                ? 'bg-white/20 text-white'
-                                : 'bg-[#eef2f6] text-[#5f6368]'
+                            className={`ml-2 text-[11px] ${
+                              bucket.unread > 0
+                                ? isDarkShell
+                                  ? 'font-bold text-white'
+                                  : 'font-bold text-[#0b57d0]'
+                                : navBadgeClass
                             }`}
                           >
-                            Send
+                            {bucket.unread > 0 ? bucket.unread : bucket.total}
                           </span>
-                        ) : (
-                          bucket && (
-                            <span
-                              className={`ml-2 text-[11px] ${
-                                bucket.unread > 0
-                                  ? isDarkShell
-                                    ? 'font-bold text-white'
-                                    : 'font-bold text-[#0b57d0]'
-                                  : navBadgeClass
-                              }`}
-                            >
-                              {bucket.unread > 0 ? bucket.unread : bucket.total}
-                            </span>
-                          )
                         )}
                       </button>
                     );
@@ -1907,13 +1862,13 @@ export default function GmailStyleMailPage() {
                             <strong>
                               {mailboxFilter !== 'all' ? mailboxFilter : `@${domainFilter}`}
                             </strong>
-                            . Click <strong>Show All Mails</strong> to view your{' '}
-                            <strong>{user.email}</strong> inbox.
+                            . Click <strong>Show All Mails</strong> to view all mailbox
+                            emails.
                           </>
                         ) : (
                           <>
-                            Emails sent to <strong>{user.email}</strong> will appear here
-                            automatically.
+                            All incoming and outgoing emails across your domains and mailboxes
+                            will appear here automatically.
                           </>
                         )
                       ) : (
@@ -2187,7 +2142,7 @@ export default function GmailStyleMailPage() {
         <ComposeModal
           isOpen={showCompose}
           onClose={() => setShowCompose(false)}
-          mailboxes={ownMailboxes}
+          mailboxes={allSidebarMailboxes}
           domains={domains}
           initialDraft={composeDraft}
           onOpenDomains={

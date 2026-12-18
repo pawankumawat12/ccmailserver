@@ -33,39 +33,10 @@ function sanitizeDownloadFilename(name) {
 }
 
 /**
- * Returns mailbox addresses belonging to separate mailbox users (not the Admin).
- */
-async function getOtherMailboxAddresses(adminUserId) {
-  const [memberMailboxes, memberUsers] = await Promise.all([
-    Mailbox.find({
-      userId: adminUserId,
-      memberUserId: { $ne: null, $ne: adminUserId },
-    })
-      .select('address')
-      .lean(),
-    User.find({
-      adminUserId,
-      role: 'user',
-    })
-      .select('mailboxAddress')
-      .lean(),
-  ]);
-
-  const excluded = new Set();
-  for (const m of memberMailboxes) {
-    if (m.address) excluded.add(m.address.toLowerCase());
-  }
-  for (const u of memberUsers) {
-    if (u.mailboxAddress) excluded.add(u.mailboxAddress.toLowerCase());
-  }
-  return [...excluded];
-}
-
-/**
- * Builds the MongoDB filter scope for either an Admin (only Admin's own/unassigned mail)
+ * Builds the MongoDB filter scope for either an Admin (all mailboxes under their server)
  * or an individual User (only their own mailboxAddress).
  */
-async function buildEmailScope(user, extra = {}, precomputedExcluded = null) {
+async function buildEmailScope(user, extra = {}) {
   if (user.role !== 'admin') {
     if (!user.adminUserId || !user.mailboxAddress) {
       return { _id: null };
@@ -77,19 +48,14 @@ async function buildEmailScope(user, extra = {}, precomputedExcluded = null) {
     };
   }
 
-  const excludedAddresses = precomputedExcluded ?? (await getOtherMailboxAddresses(user._id));
-  const scope = {
+  return {
     userId: user._id,
     ...extra,
   };
-  if (excludedAddresses.length > 0 && !Object.prototype.hasOwnProperty.call(extra, 'mailboxAddress')) {
-    scope.mailboxAddress = { $nin: excludedAddresses };
-  }
-  return scope;
 }
 
 /**
- * Lists all emails visible to the authenticated user (admin = all mailboxes, mailbox = own only).
+ * Lists all emails visible to the authenticated user (admin = all mailboxes, user = own mailbox only).
  */
 async function getEmails(req, res, next) {
   try {
@@ -103,11 +69,7 @@ async function getEmails(req, res, next) {
     const page = req.query.page || 1;
     const limit = req.query.limit || 40;
 
-    const excludedAddresses =
-      req.user.role !== 'admin' ? [] : await getOtherMailboxAddresses(req.user._id);
-    const excludedSet = new Set(excludedAddresses);
-
-    const filter = await buildEmailScope(req.user, {}, excludedAddresses);
+    const filter = await buildEmailScope(req.user);
 
     if (starredOnly) {
       filter.isStarred = true;
@@ -119,12 +81,7 @@ async function getEmails(req, res, next) {
     if (req.user.role === 'admin') {
       if (domain !== 'all') filter.domain = domain.toLowerCase();
       if (mailboxAddress !== 'all') {
-        const requestedMailbox = mailboxAddress.toLowerCase();
-        if (excludedSet.has(requestedMailbox)) {
-          filter._id = null;
-        } else {
-          filter.mailboxAddress = requestedMailbox;
-        }
+        filter.mailboxAddress = mailboxAddress.toLowerCase();
       }
     }
 
@@ -147,7 +104,7 @@ async function getEmails(req, res, next) {
     const limitNum = Math.min(100, Math.max(1, Number(limit) || 40));
     const skip = (pageNum - 1) * limitNum;
 
-    const baseScope = await buildEmailScope(req.user, {}, excludedAddresses);
+    const baseScope = await buildEmailScope(req.user);
 
     const [
       emails,
@@ -286,16 +243,6 @@ async function resolveSenderContext(reqUser, requestedFromAddress = '') {
 
   if (!matchedMailbox && !isAdminAccountFallback) {
     const err = new Error(`Mailbox "${senderEmail}" does not exist or is inactive.`);
-    err.status = 403;
-    throw err;
-  }
-  if (
-    matchedMailbox &&
-    reqUser.role === 'admin' &&
-    matchedMailbox.memberUserId &&
-    String(matchedMailbox.memberUserId) !== String(reqUser._id)
-  ) {
-    const err = new Error("You cannot send from another user's private mailbox.");
     err.status = 403;
     throw err;
   }

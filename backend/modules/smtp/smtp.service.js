@@ -292,6 +292,9 @@ function startSmtpServer(io) {
               };
               const notifyUserId = target.notifyUserId || target.userId;
               io.to(`user:${notifyUserId}`).emit('new_email', payload);
+              if (target.userId && String(target.userId) !== String(notifyUserId)) {
+                io.to(`user:${target.userId}`).emit('new_email', payload);
+              }
               io.to(`mailbox:${target.mailboxAddress}`).emit('new_email', payload);
             }
 
