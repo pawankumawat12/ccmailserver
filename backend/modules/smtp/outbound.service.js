@@ -147,7 +147,11 @@ async function classifyRecipient(rawAddress) {
 
   const [activeMailbox, adminUser, domainDoc] = await Promise.all([
     Mailbox.findOne({ address, isActive: true }).select('_id domain').lean(),
-    User.findOne({ email: address, role: 'admin', isActive: { $ne: false } })
+    User.findOne({
+      email: address,
+      role: { $in: ['super_admin', 'admin'] },
+      isActive: { $ne: false },
+    })
       .select('_id')
       .lean(),
     Domain.findOne({ domain: rcptDomain }).select('domain catchAllEnabled').lean(),
@@ -412,6 +416,7 @@ function scheduleExternalRetry({
         deliveryStatus: updated.deliveryStatus,
         deliveryError: updated.deliveryError,
       };
+      io.to(`workspace:${updated.userId}`).emit('email_status_updated', payload);
       io.to(`user:${updated.userId}`).emit('email_status_updated', payload);
       if (updated.mailboxAddress) {
         io.to(`mailbox:${updated.mailboxAddress}`).emit('email_status_updated', payload);

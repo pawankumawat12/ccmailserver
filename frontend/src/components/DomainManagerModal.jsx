@@ -60,9 +60,11 @@ export function DomainManagerModal({ isOpen, onClose, domains = [], mailboxes = 
   const [selectMode, setSelectMode] = useState(false);
   const [selectedDomainIds, setSelectedDomainIds] = useState([]);
   const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
+  const [bulkDeleteInput, setBulkDeleteInput] = useState('');
+  const [deleteDomainTarget, setDeleteDomainTarget] = useState(null);
+  const [deleteDomainInput, setDeleteDomainInput] = useState('');
   const [selectedDomainId, setSelectedDomainId] = useState('');
   const [localPart, setLocalPart] = useState('');
-  const [displayName, setDisplayName] = useState('');
   const [mailboxPassword, setMailboxPassword] = useState('');
   const [editMailboxId, setEditMailboxId] = useState('');
   const [editLocalPart, setEditLocalPart] = useState('');
@@ -84,6 +86,9 @@ export function DomainManagerModal({ isOpen, onClose, domains = [], mailboxes = 
     setSelectMode(false);
     setSelectedDomainIds([]);
     setConfirmBulkDelete(false);
+    setBulkDeleteInput('');
+    setDeleteDomainTarget(null);
+    setDeleteDomainInput('');
     setDomainSearchQuery('');
     setDebouncedDomainSearch('');
     setModalDomainPage(1);
@@ -102,6 +107,9 @@ export function DomainManagerModal({ isOpen, onClose, domains = [], mailboxes = 
     setResetPasswordValue('');
     setConfirmDeleteMailboxId('');
     setConfirmBulkDelete(false);
+    setBulkDeleteInput('');
+    setDeleteDomainTarget(null);
+    setDeleteDomainInput('');
   }, [isOpen]);
 
   useEffect(() => {
@@ -260,11 +268,9 @@ export function DomainManagerModal({ isOpen, onClose, domains = [], mailboxes = 
       const res = await domainsApi.createMailbox({
         domainId: activeDomain.id,
         localPart,
-        displayName,
         password: mailboxPassword,
       });
       setLocalPart('');
-      setDisplayName('');
       setMailboxPassword('');
       setStatusMessage(
         `Created ${res.mailbox?.address}. They can now log in at /login using this email and password.`
@@ -400,6 +406,8 @@ export function DomainManagerModal({ isOpen, onClose, domains = [], mailboxes = 
     setBusy(`del-dom-${domainId}`);
     try {
       await domainsApi.remove(domainId);
+      setDeleteDomainTarget(null);
+      setDeleteDomainInput('');
       setSelectedDomainId('');
       setSelectedDomainIds((prev) => prev.filter((id) => id !== domainId));
       setRefreshNonce((n) => n + 1);
@@ -416,6 +424,7 @@ export function DomainManagerModal({ isOpen, onClose, domains = [], mailboxes = 
 
   function toggleDomainSelection(domainId) {
     setConfirmBulkDelete(false);
+    setBulkDeleteInput('');
     setSelectedDomainIds((prev) =>
       prev.includes(domainId) ? prev.filter((id) => id !== domainId) : [...prev, domainId]
     );
@@ -433,6 +442,7 @@ export function DomainManagerModal({ isOpen, onClose, domains = [], mailboxes = 
       }
       setSelectedDomainIds([]);
       setConfirmBulkDelete(false);
+      setBulkDeleteInput('');
       setSelectMode(false);
       setStatusMessage(res.message || 'Selected domains deleted.');
       setRefreshNonce((n) => n + 1);
@@ -545,7 +555,10 @@ export function DomainManagerModal({ isOpen, onClose, domains = [], mailboxes = 
                       {selectedDomainIds.length > 0 && (
                         <button
                           type="button"
-                          onClick={() => setConfirmBulkDelete(true)}
+                          onClick={() => {
+                            setBulkDeleteInput('');
+                            setConfirmBulkDelete(true);
+                          }}
                           disabled={busy === 'bulk-del-dom'}
                           className="inline-flex items-center gap-1 rounded-full bg-[#c5221f] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[#a51d1a] disabled:opacity-50"
                         >
@@ -560,6 +573,7 @@ export function DomainManagerModal({ isOpen, onClose, domains = [], mailboxes = 
                           setSelectMode(false);
                           setSelectedDomainIds([]);
                           setConfirmBulkDelete(false);
+                          setBulkDeleteInput('');
                         }}
                         className="rounded-full px-3 py-1.5 text-xs font-medium text-[#5f6368] hover:bg-[#eaeef5]"
                       >
@@ -572,6 +586,7 @@ export function DomainManagerModal({ isOpen, onClose, domains = [], mailboxes = 
                       onClick={() => {
                         setSelectMode(true);
                         setConfirmBulkDelete(false);
+                        setBulkDeleteInput('');
                       }}
                       className="inline-flex items-center gap-1.5 rounded-full border border-[#dadce0] bg-white px-3 py-1.5 text-xs font-medium text-[#444746] hover:bg-[#f1f3f4]"
                     >
@@ -582,32 +597,66 @@ export function DomainManagerModal({ isOpen, onClose, domains = [], mailboxes = 
                 </div>
               </div>
 
-              {confirmBulkDelete && selectedDomainIds.length > 0 && (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#f2b8b5] bg-[#fce8e6] p-3">
-                  <span className="text-xs text-[#b3261e]">
-                    Delete <strong>{selectedDomainIds.length}</strong> selected{' '}
-                    {selectedDomainIds.length === 1 ? 'domain' : 'domains'}, along with all their
-                    mailboxes, logins, and stored emails?
-                  </span>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={handleBulkDeleteDomains}
-                      disabled={busy === 'bulk-del-dom'}
-                      className="rounded-full bg-[#c5221f] px-3.5 py-1 text-xs font-semibold text-white hover:bg-[#a51d1a] disabled:opacity-50"
-                    >
-                      {busy === 'bulk-del-dom' ? 'Deleting...' : 'Confirm Delete'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmBulkDelete(false)}
-                      className="rounded-full px-3 py-1 text-xs text-[#5f6368] hover:bg-white/60"
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                </div>
-              )}
+              {confirmBulkDelete &&
+                selectedDomainIds.length > 0 &&
+                (() => {
+                  const singleSelected =
+                    selectedDomainIds.length === 1
+                      ? visibleDomains.find((d) => d.id === selectedDomainIds[0]) ||
+                        domains.find((d) => d.id === selectedDomainIds[0])
+                      : null;
+                  const bulkKeyword = singleSelected
+                    ? singleSelected.domain
+                    : `DELETE ${selectedDomainIds.length} DOMAINS`;
+                  const bulkMatched =
+                    bulkDeleteInput.trim().toLowerCase() === bulkKeyword.toLowerCase();
+
+                  return (
+                    <div className="space-y-2.5 rounded-2xl border border-[#f2b8b5] bg-[#fce8e6] p-3.5">
+                      <p className="text-xs text-[#b3261e]">
+                        Delete <strong>{selectedDomainIds.length}</strong> selected{' '}
+                        {selectedDomainIds.length === 1 ? 'domain' : 'domains'}, along with all their
+                        mailboxes, logins, and stored emails?
+                      </p>
+                      <div className="space-y-1.5">
+                        <label className="block text-[11px] text-[#7f1d1d]">
+                          Type{' '}
+                          <code className="break-all rounded bg-white/80 px-1.5 py-0.5 font-mono font-semibold text-[#b3261e]">
+                            {bulkKeyword}
+                          </code>{' '}
+                          to confirm:
+                        </label>
+                        <input
+                          type="text"
+                          value={bulkDeleteInput}
+                          onChange={(e) => setBulkDeleteInput(e.target.value)}
+                          placeholder={bulkKeyword}
+                          className="w-full rounded-xl border border-[#f2b8b5] bg-white px-3 py-1.5 font-mono text-xs text-[#1f1f1f] outline-none focus:border-[#c5221f]"
+                        />
+                      </div>
+                      <div className="flex flex-wrap items-center justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setConfirmBulkDelete(false);
+                            setBulkDeleteInput('');
+                          }}
+                          className="rounded-full px-3 py-1 text-xs text-[#5f6368] hover:bg-white/60"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => bulkMatched && handleBulkDeleteDomains()}
+                          disabled={!bulkMatched || busy === 'bulk-del-dom'}
+                          className="rounded-full bg-[#c5221f] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#a51d1a] disabled:cursor-not-allowed disabled:opacity-40"
+                        >
+                          {busy === 'bulk-del-dom' ? 'Deleting...' : 'Confirm Delete'}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })()}
 
               {searchingDomains ? (
                 <div className="px-1 py-2 text-xs text-[#5f6368]">Searching domains...</div>
@@ -721,7 +770,10 @@ export function DomainManagerModal({ isOpen, onClose, domains = [], mailboxes = 
                   <div className="flex items-center gap-3">
                     <button
                       type="button"
-                      onClick={() => handleDeleteDomain(activeDomain.id)}
+                      onClick={() => {
+                        setDeleteDomainInput('');
+                        setDeleteDomainTarget({ id: activeDomain.id, domain: activeDomain.domain });
+                      }}
                       disabled={busy === `del-dom-${activeDomain.id}`}
                       className="inline-flex items-center gap-1 rounded-full border border-[#f2b8b5] px-2.5 py-1 text-[11px] font-medium text-[#c5221f] hover:bg-[#fce8e6] disabled:opacity-50"
                     >
@@ -783,7 +835,7 @@ export function DomainManagerModal({ isOpen, onClose, domains = [], mailboxes = 
 
                 <form onSubmit={handleAddMailbox} className="mb-2 grid grid-cols-1 gap-2 sm:grid-cols-6">
                   <div
-                    className={`flex items-center rounded-xl border border-[#dadce0] px-3 sm:col-span-2 ${
+                    className={`flex items-center rounded-xl border border-[#dadce0] px-3 sm:col-span-3 ${
                       !dnsReady ? 'bg-[#f1f3f4] opacity-60' : 'bg-[#f8fafd]'
                     }`}
                   >
@@ -801,14 +853,6 @@ export function DomainManagerModal({ isOpen, onClose, domains = [], mailboxes = 
                       @{activeDomain.domain}
                     </span>
                   </div>
-                  <input
-                    type="text"
-                    disabled={!dnsReady || checkingDns}
-                    value={displayName}
-                    onChange={(e) => setDisplayName(e.target.value)}
-                    placeholder="Display Name (optional)"
-                    className="rounded-xl border border-[#dadce0] bg-[#f8fafd] px-3 py-2 text-xs text-[#1f1f1f] outline-none focus:border-[#0b57d0] disabled:cursor-not-allowed disabled:bg-[#f1f3f4] disabled:opacity-60"
-                  />
                   <input
                     type="password"
                     required
@@ -829,7 +873,7 @@ export function DomainManagerModal({ isOpen, onClose, domains = [], mailboxes = 
                 </form>
 
                 <p className="mb-3 text-[11px] text-[#5f6368]">
-                  Each created mailbox gets a login password so that user can sign in at <strong>/login</strong> and access only their own inbox &amp; sent mail.
+                  Each created mailbox signs in at <strong>/login</strong> and sets their display name &amp; new password on first login.
                 </p>
 
                 {statusMessage && (
@@ -1145,6 +1189,105 @@ export function DomainManagerModal({ isOpen, onClose, domains = [], mailboxes = 
           )}
         </div>
       </div>
+
+      {deleteDomainTarget && (
+        <div
+          className="fixed inset-0 z-[60] flex items-end justify-center bg-black/50 p-0 backdrop-blur-[1px] sm:items-center sm:p-4"
+          onClick={() => {
+            if (busy === `del-dom-${deleteDomainTarget.id}`) return;
+            setDeleteDomainTarget(null);
+            setDeleteDomainInput('');
+          }}
+        >
+          <form
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (
+                deleteDomainInput.trim().toLowerCase() ===
+                deleteDomainTarget.domain.toLowerCase()
+              ) {
+                handleDeleteDomain(deleteDomainTarget.id);
+              }
+            }}
+            className="w-full max-w-md overflow-hidden rounded-t-3xl border border-[#e0e3eb] bg-white shadow-2xl sm:rounded-3xl"
+          >
+            <div className="flex items-center justify-between border-b border-[#eceff1] px-5 py-3.5">
+              <div className="flex min-w-0 items-center gap-2">
+                <AlertCircle className="h-4 w-4 shrink-0 text-[#c5221f]" />
+                <h3 className="truncate text-sm font-semibold text-[#1f1f1f]">
+                  Delete {deleteDomainTarget.domain}
+                </h3>
+              </div>
+              <button
+                type="button"
+                disabled={busy === `del-dom-${deleteDomainTarget.id}`}
+                onClick={() => {
+                  setDeleteDomainTarget(null);
+                  setDeleteDomainInput('');
+                }}
+                className="rounded-full p-1 text-[#5f6368] hover:bg-[#f1f3f4] disabled:opacity-50"
+                aria-label="Close delete confirmation"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3.5 p-5">
+              <div className="rounded-xl border border-[#f2b8b5] bg-[#fce8e6] px-3.5 py-2.5 text-xs text-[#b3261e]">
+                <strong>This action cannot be undone.</strong> Deleting{' '}
+                <strong className="break-all">{deleteDomainTarget.domain}</strong> will permanently
+                delete all mailboxes, user logins, and stored emails for this domain.
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-xs text-[#444746]">
+                  To confirm, type{' '}
+                  <code className="break-all rounded bg-[#f1f3f4] px-1.5 py-0.5 font-mono font-semibold text-[#1f1f1f]">
+                    {deleteDomainTarget.domain}
+                  </code>{' '}
+                  below:
+                </label>
+                <input
+                  type="text"
+                  autoFocus
+                  value={deleteDomainInput}
+                  onChange={(e) => setDeleteDomainInput(e.target.value)}
+                  placeholder={deleteDomainTarget.domain}
+                  className="w-full rounded-xl border border-[#dadce0] bg-white px-3 py-2 font-mono text-xs text-[#1f1f1f] outline-none focus:border-[#c5221f]"
+                />
+              </div>
+
+              <div className="flex flex-col-reverse gap-2 pt-1 sm:flex-row sm:justify-end">
+                <button
+                  type="button"
+                  disabled={busy === `del-dom-${deleteDomainTarget.id}`}
+                  onClick={() => {
+                    setDeleteDomainTarget(null);
+                    setDeleteDomainInput('');
+                  }}
+                  className="w-full rounded-full border border-[#dadce0] px-4 py-2 text-xs font-medium text-[#444746] hover:bg-[#f1f3f4] disabled:opacity-50 sm:w-auto"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={
+                    busy === `del-dom-${deleteDomainTarget.id}` ||
+                    deleteDomainInput.trim().toLowerCase() !==
+                      deleteDomainTarget.domain.toLowerCase()
+                  }
+                  className="w-full rounded-full bg-[#c5221f] px-4 py-2 text-xs font-semibold text-white hover:bg-[#a51d1a] disabled:cursor-not-allowed disabled:opacity-40 sm:w-auto"
+                >
+                  {busy === `del-dom-${deleteDomainTarget.id}`
+                    ? 'Deleting...'
+                    : 'I understand, delete this domain'}
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

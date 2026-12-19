@@ -106,6 +106,15 @@ export const authApi = {
   },
 };
 
+export const adminsApi = {
+  list: () => apiRequest('/api/auth/admins'),
+  create: (payload) =>
+    apiRequest('/api/auth/admins', { method: 'POST', body: JSON.stringify(payload) }),
+  update: (id, payload) =>
+    apiRequest(`/api/auth/admins/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+  remove: (id) => apiRequest(`/api/auth/admins/${id}`, { method: 'DELETE' }),
+};
+
 export const domainsApi = {
   list: (params = {}) => {
     const qs = new URLSearchParams();

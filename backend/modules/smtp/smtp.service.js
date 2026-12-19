@@ -5,6 +5,7 @@ const Domain = require('../domains/domain.model');
 const Mailbox = require('../domains/mailbox.model');
 const Email = require('../mail/email.model');
 const { parseRawEmail } = require('../mail/mail.helpers');
+const { getWorkspaceOwnerId } = require('../../utils/authMiddleware');
 const env = require('../../config/env');
 
 const MAX_SMTP_BYTES = env.smtpMaxBytes; // 10 MB default
@@ -33,11 +34,16 @@ async function resolveSingleRecipient(addr) {
       }
       const adminOnDomain = await User.findOne({
         email: addr,
-        role: 'admin',
+        role: { $in: ['super_admin', 'admin'] },
         isActive: { $ne: false },
       });
       if (adminOnDomain) {
-        return { userId: adminOnDomain._id, domain: domainDoc.domain, mailboxAddress: addr };
+        return {
+          userId: getWorkspaceOwnerId(adminOnDomain),
+          notifyUserId: adminOnDomain._id,
+          domain: domainDoc.domain,
+          mailboxAddress: addr,
+        };
       }
       // Domain exists with catch-all disabled and no matching mailbox
       return null;
@@ -46,12 +52,13 @@ async function resolveSingleRecipient(addr) {
 
   const exactUser = await User.findOne({
     email: addr,
-    role: 'admin',
+    role: { $in: ['super_admin', 'admin'] },
     isActive: { $ne: false },
   });
   if (exactUser) {
     return {
-      userId: exactUser._id,
+      userId: getWorkspaceOwnerId(exactUser),
+      notifyUserId: exactUser._id,
       domain: domainName || 'local.test',
       mailboxAddress: addr,
     };
@@ -64,15 +71,21 @@ async function resolveSingleRecipient(addr) {
   if (domainName) {
     const catchAllUser = await User.findOne({ catchAllDomains: domainName });
     if (catchAllUser) {
-      return { userId: catchAllUser._id, domain: domainName, mailboxAddress: addr };
+      return {
+        userId: getWorkspaceOwnerId(catchAllUser),
+        domain: domainName,
+        mailboxAddress: addr,
+      };
     }
   }
 
-  const fallbackUser = await User.findOne().sort({ createdAt: 1 });
+  const fallbackUser = await User.findOne({ role: { $in: ['super_admin', 'admin'] } }).sort({
+    createdAt: 1,
+  });
   if (!fallbackUser) return null;
 
   return {
-    userId: fallbackUser._id,
+    userId: getWorkspaceOwnerId(fallbackUser),
     domain: domainName || env.mailDomain,
     mailboxAddress: addr,
   };
@@ -167,7 +180,11 @@ function startSmtpServer(io) {
         if (domainDoc && !domainDoc.catchAllEnabled) {
           const [mailboxExists, adminExists] = await Promise.all([
             Mailbox.exists({ address: addr, isActive: true }),
-            User.exists({ email: addr, role: 'admin', isActive: { $ne: false } }),
+            User.exists({
+              email: addr,
+              role: { $in: ['super_admin', 'admin'] },
+              isActive: { $ne: false },
+            }),
           ]);
           if (!mailboxExists && !adminExists) {
             const err = new Error(`Mailbox ${addr} does not exist`);
@@ -291,9 +308,11 @@ function startSmtpServer(io) {
                 hasAttachments: saved.attachments.length > 0,
               };
               const notifyUserId = target.notifyUserId || target.userId;
-              io.to(`user:${notifyUserId}`).emit('new_email', payload);
-              if (target.userId && String(target.userId) !== String(notifyUserId)) {
-                io.to(`user:${target.userId}`).emit('new_email', payload);
+              if (target.userId) {
+                io.to(`workspace:${target.userId}`).emit('new_email', payload);
+              }
+              if (notifyUserId && String(notifyUserId) !== String(target.userId)) {
+                io.to(`user:${notifyUserId}`).emit('new_email', payload);
               }
               io.to(`mailbox:${target.mailboxAddress}`).emit('new_email', payload);
             }

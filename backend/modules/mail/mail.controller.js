@@ -3,6 +3,7 @@ const Email = require('./email.model');
 const Domain = require('../domains/domain.model');
 const Mailbox = require('../domains/mailbox.model');
 const User = require('../auth/auth.model');
+const { isAdminRole, getWorkspaceOwnerId } = require('../../utils/authMiddleware');
 const { buildSnippet } = require('./mail.helpers');
 const {
   sendDirectEmail,
@@ -33,11 +34,11 @@ function sanitizeDownloadFilename(name) {
 }
 
 /**
- * Builds the MongoDB filter scope for either an Admin (all mailboxes under their server)
+ * Builds the MongoDB filter scope for Super Admin / Admin (shared server workspace)
  * or an individual User (only their own mailboxAddress).
  */
 async function buildEmailScope(user, extra = {}) {
-  if (user.role !== 'admin') {
+  if (!isAdminRole(user.role)) {
     if (!user.adminUserId || !user.mailboxAddress) {
       return { _id: null };
     }
@@ -49,7 +50,7 @@ async function buildEmailScope(user, extra = {}) {
   }
 
   return {
-    userId: user._id,
+    userId: getWorkspaceOwnerId(user),
     ...extra,
   };
 }
@@ -78,7 +79,7 @@ async function getEmails(req, res, next) {
       filter.folder = folder;
     }
 
-    if (req.user.role === 'admin') {
+    if (isAdminRole(req.user.role)) {
       if (domain !== 'all') filter.domain = domain.toLowerCase();
       if (mailboxAddress !== 'all') {
         filter.mailboxAddress = mailboxAddress.toLowerCase();
@@ -205,10 +206,11 @@ async function getEmailById(req, res, next) {
 }
 
 async function resolveSenderContext(reqUser, requestedFromAddress = '') {
-  const ownerAdminId = reqUser.role !== 'admin' ? reqUser.adminUserId : reqUser._id;
+  const isAdminUser = isAdminRole(reqUser.role);
+  const ownerAdminId = getWorkspaceOwnerId(reqUser);
 
   let senderEmail;
-  if (reqUser.role !== 'admin') {
+  if (!isAdminUser) {
     senderEmail = reqUser.mailboxAddress;
   } else {
     senderEmail = stripHeaderLineBreaks(requestedFromAddress).toLowerCase();
@@ -238,7 +240,7 @@ async function resolveSenderContext(reqUser, requestedFromAddress = '') {
   });
   const isAdminAccountFallback =
     !matchedMailbox &&
-    reqUser.role === 'admin' &&
+    isAdminUser &&
     senderEmail === String(reqUser.email || '').toLowerCase();
 
   if (!matchedMailbox && !isAdminAccountFallback) {
@@ -640,7 +642,11 @@ async function checkRecipient(req, res, next) {
     const [result, mailbox, user, domainDoc] = await Promise.all([
       classifyRecipient(address),
       Mailbox.findOne({ address, isActive: true }).select('displayName').lean(),
-      User.findOne({ email: address, role: 'admin', isActive: { $ne: false } })
+      User.findOne({
+        email: address,
+        role: { $in: ['super_admin', 'admin'] },
+        isActive: { $ne: false },
+      })
         .select('name')
         .lean(),
       rcptDomain ? Domain.findOne({ domain: rcptDomain }).select('_id').lean() : null,

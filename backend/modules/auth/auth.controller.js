@@ -1,4 +1,6 @@
+const mongoose = require('mongoose');
 const User = require('./auth.model');
+const Mailbox = require('../domains/mailbox.model');
 const RefreshToken = require('./refreshToken.model');
 const {
   signAccessToken,
@@ -8,6 +10,8 @@ const {
   getRefreshCookieOptions,
   getClearRefreshCookieOptions,
 } = require('../../utils/tokens');
+
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 function validatePassword(password, label = 'Password') {
   const str = String(password || '');
@@ -32,7 +36,8 @@ function serializeUser(user) {
     id: user._id,
     name: user.name,
     email: user.email,
-    role: user.role === 'admin' ? 'admin' : 'user',
+    role: ['super_admin', 'admin'].includes(user.role) ? user.role : 'user',
+    isActive: user.isActive !== false,
     mailboxAddress: user.mailboxAddress || '',
     mustChangePassword: Boolean(user.mustChangePassword),
     catchAllDomains: user.catchAllDomains,
@@ -161,7 +166,7 @@ async function logout(req, res, next) {
 
 async function changePassword(req, res, next) {
   try {
-    const { currentPassword, newPassword } = req.body || {};
+    const { currentPassword, newPassword, displayName, name } = req.body || {};
     if (!newPassword) {
       return res.status(400).json({ message: 'New password is required' });
     }
@@ -174,9 +179,22 @@ async function changePassword(req, res, next) {
     if (!user) {
       return res.status(404).json({ message: 'User not found' });
     }
-    if (user.role === 'admin') {
+    if (user.role === 'super_admin') {
       return res.status(403).json({
-        message: 'Admin credentials are managed via server .env configuration.',
+        message: 'Super Admin credentials are managed via server .env configuration.',
+      });
+    }
+
+    const rawDisplayName = String(displayName ?? name ?? '').trim();
+    if (user.mustChangePassword) {
+      if (!rawDisplayName || rawDisplayName.length > 80) {
+        return res.status(400).json({
+          message: 'Display name is required (max 80 characters)',
+        });
+      }
+    } else if (rawDisplayName && rawDisplayName.length > 80) {
+      return res.status(400).json({
+        message: 'Display name must be 80 characters or fewer',
       });
     }
 
@@ -193,16 +211,26 @@ async function changePassword(req, res, next) {
       });
     }
 
+    if (rawDisplayName) {
+      user.name = rawDisplayName;
+    }
     user.password = String(newPassword);
     user.mustChangePassword = false;
     user.tokenVersion = (user.tokenVersion || 0) + 1;
     await user.save();
 
+    if (rawDisplayName) {
+      const mailboxFilter = user.mailboxAddress
+        ? { $or: [{ memberUserId: user._id }, { address: user.mailboxAddress }] }
+        : { memberUserId: user._id };
+      await Mailbox.updateMany(mailboxFilter, { $set: { displayName: rawDisplayName } });
+    }
+
     await revokeUserRefreshTokens(user._id);
     const session = await issueSession(user, req, res);
 
     return res.json({
-      message: 'Password updated successfully',
+      message: 'Account setup completed successfully',
       ...session,
     });
   } catch (err) {
@@ -234,6 +262,172 @@ async function updateTheme(req, res, next) {
   }
 }
 
+async function listAdmins(req, res, next) {
+  try {
+    const admins = await User.find({ role: 'admin' })
+      .select('-password')
+      .sort({ createdAt: -1 })
+      .lean();
+    return res.json({ admins: admins.map(serializeUser) });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function createAdmin(req, res, next) {
+  try {
+    const rawName = String(req.body?.name || '').trim();
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    const password = String(req.body?.password || '');
+
+    if (rawName.length > 80) {
+      return res.status(400).json({ message: 'Admin name must be 80 characters or fewer' });
+    }
+    if (!EMAIL_REGEX.test(email)) {
+      return res.status(400).json({ message: 'Enter a valid email address' });
+    }
+    const name = rawName || email.split('@')[0] || 'Admin';
+    const passwordErr = validatePassword(password, 'Password');
+    if (passwordErr) {
+      return res.status(400).json({ message: passwordErr });
+    }
+
+    const existing = await User.findOne({ email }).select('_id');
+    if (existing) {
+      return res.status(409).json({ message: `An account with ${email} already exists` });
+    }
+
+    const admin = await User.create({
+      name,
+      email,
+      password,
+      role: 'admin',
+      adminUserId: req.user._id,
+      mustChangePassword: true,
+      isActive: true,
+    });
+
+    return res.status(201).json({
+      admin: serializeUser(admin),
+      message: `Admin ${email} created`,
+    });
+  } catch (err) {
+    if (err.code === 11000) {
+      return res.status(409).json({ message: 'An account with this email already exists' });
+    }
+    next(err);
+  }
+}
+
+async function updateAdmin(req, res, next) {
+  try {
+    const { id } = req.params;
+    if (!mongoose.isValidObjectId(id)) {
+      return res.status(400).json({ message: 'Invalid admin ID' });
+    }
+    if (String(id) === String(req.user._id)) {
+      return res.status(400).json({ message: 'Super Admin cannot be modified here' });
+    }
+
+    const admin = await User.findOne({ _id: id, role: 'admin' });
+    if (!admin) {
+      return res.status(404).json({ message: 'Admin account not found' });
+    }
+
+    let shouldRevokeTokens = false;
+
+    if (typeof req.body?.name === 'string') {
+      const cleanName = req.body.name.trim();
+      if (!cleanName || cleanName.length > 80) {
+        return res.status(400).json({ message: 'Admin name must be 1 to 80 characters' });
+      }
+      admin.name = cleanName;
+    }
+
+    if (typeof req.body?.email === 'string') {
+      const cleanEmail = req.body.email.trim().toLowerCase();
+      if (!EMAIL_REGEX.test(cleanEmail)) {
+        return res.status(400).json({ message: 'Enter a valid email address' });
+      }
+      if (cleanEmail !== admin.email) {
+        const dup = await User.findOne({ email: cleanEmail, _id: { $ne: admin._id } }).select('_id');
+        if (dup) {
+          return res.status(409).json({ message: `Email ${cleanEmail} is already in use` });
+        }
+        admin.email = cleanEmail;
+        shouldRevokeTokens = true;
+      }
+    }
+
+    if (typeof req.body?.isActive === 'boolean') {
+      if (admin.isActive !== req.body.isActive && req.body.isActive === false) {
+        shouldRevokeTokens = true;
+      }
+      admin.isActive = req.body.isActive;
+    }
+
+    if (typeof req.body?.mustChangePassword === 'boolean') {
+      admin.mustChangePassword = req.body.mustChangePassword;
+    }
+
+    if (typeof req.body?.password === 'string' && req.body.password.length > 0) {
+      const passwordErr = validatePassword(req.body.password, 'Password');
+      if (passwordErr) {
+        return res.status(400).json({ message: passwordErr });
+      }
+      admin.password = String(req.body.password);
+      if (typeof req.body?.mustChangePassword !== 'boolean') {
+        admin.mustChangePassword = true;
+      }
+      shouldRevokeTokens = true;
+    }
+
+    if (shouldRevokeTokens) {
+      admin.tokenVersion = (admin.tokenVersion || 0) + 1;
+    }
+
+    await admin.save();
+
+    if (shouldRevokeTokens) {
+      await revokeUserRefreshTokens(admin._id);
+    }
+
+    return res.json({
+      admin: serializeUser(admin),
+      message: `Admin ${admin.email} updated`,
+    });
+  } catch (err) {
+    if (err.code === 11000) {
+      return res.status(409).json({ message: 'An account with this email already exists' });
+    }
+    next(err);
+  }
+}
+
+async function deleteAdmin(req, res, next) {
+  try {
+    const { id } = req.params;
+    if (!mongoose.isValidObjectId(id)) {
+      return res.status(400).json({ message: 'Invalid admin ID' });
+    }
+    if (String(id) === String(req.user._id)) {
+      return res.status(400).json({ message: 'Super Admin cannot be deleted' });
+    }
+
+    const admin = await User.findOne({ _id: id, role: 'admin' });
+    if (!admin) {
+      return res.status(404).json({ message: 'Admin account not found' });
+    }
+
+    await RefreshToken.deleteMany({ userId: admin._id });
+    await User.deleteOne({ _id: admin._id, role: 'admin' });
+
+    return res.json({ message: `Admin ${admin.email} deleted` });
+  } catch (err) {
+    next(err);
+  }
+}
+
 module.exports = {
   login,
   refresh,
@@ -241,4 +435,8 @@ module.exports = {
   changePassword,
   getMe,
   updateTheme,
+  listAdmins,
+  createAdmin,
+  updateAdmin,
+  deleteAdmin,
 };

@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
-import { Mail, Lock, ArrowRight, Eye, EyeOff, KeyRound } from 'lucide-react';
+import { Mail, Lock, ArrowRight, Eye, EyeOff, KeyRound, User } from 'lucide-react';
 import { authApi, setAccessToken, refreshSession } from '@/lib/api';
 
 export default function LoginPage() {
@@ -12,6 +12,7 @@ export default function LoginPage() {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
 
+  const [displayName, setDisplayName] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showNewPassword, setShowNewPassword] = useState(false);
@@ -26,6 +27,7 @@ export default function LoginPage() {
         const resolvedUser = session.user || (await authApi.me())?.user;
         if (resolvedUser?.mustChangePassword) {
           setEmail(resolvedUser.email || '');
+          setDisplayName('');
           setStep('set-password');
         } else {
           router.replace('/');
@@ -45,6 +47,7 @@ export default function LoginPage() {
       setAccessToken(res.accessToken || res.token);
       if (res.user?.mustChangePassword) {
         setEmail(res.user.email || email);
+        setDisplayName('');
         setPassword('');
         setStep('set-password');
       } else {
@@ -61,6 +64,15 @@ export default function LoginPage() {
     e.preventDefault();
     setError('');
 
+    const cleanDisplayName = displayName.trim();
+    if (!cleanDisplayName) {
+      setError('Display name is required.');
+      return;
+    }
+    if (cleanDisplayName.length > 80) {
+      setError('Display name must be 80 characters or fewer.');
+      return;
+    }
     if (newPassword.length < 6) {
       setError('New password must be at least 6 characters.');
       return;
@@ -72,7 +84,10 @@ export default function LoginPage() {
 
     setLoading(true);
     try {
-      await authApi.changePassword({ newPassword });
+      await authApi.changePassword({
+        displayName: cleanDisplayName,
+        newPassword,
+      });
       router.push('/');
     } catch (err) {
       setError(err.message);
@@ -89,12 +104,12 @@ export default function LoginPage() {
             {step === 'login' ? <Mail className="h-6 w-6" /> : <KeyRound className="h-6 w-6" />}
           </div>
           <h1 className="text-2xl font-normal text-[#1f1f1f]">
-            {step === 'login' ? 'Sign in' : 'Set your new password'}
+            {step === 'login' ? 'Sign in' : 'Complete your account setup'}
           </h1>
           <p className="mt-1 text-sm text-[#444746]">
             {step === 'login'
               ? 'Sign in to CC Mail Server with your Admin or assigned Mailbox email'
-              : `First-time setup for ${email}. Choose your own password to continue.`}
+              : `First-time setup for ${email}. Enter your display name and choose a new password to continue.`}
           </p>
         </div>
 
@@ -154,6 +169,24 @@ export default function LoginPage() {
           </form>
         ) : (
           <form onSubmit={handleSetPasswordSubmit} className="space-y-4">
+            <div>
+              <label className="mb-1.5 block text-xs font-medium text-[#444746]">
+                Display Name
+              </label>
+              <div className="relative">
+                <User className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#5f6368]" />
+                <input
+                  type="text"
+                  required
+                  maxLength={80}
+                  value={displayName}
+                  onChange={(e) => setDisplayName(e.target.value)}
+                  placeholder="Enter your full / display name"
+                  className="w-full rounded-xl border border-[#dadce0] bg-white py-2.5 pl-10 pr-3 text-sm text-[#1f1f1f] outline-none transition focus:border-[#0b57d0]"
+                />
+              </div>
+            </div>
+
             <div>
               <label className="mb-1.5 block text-xs font-medium text-[#444746]">
                 New Password (min 6 chars)

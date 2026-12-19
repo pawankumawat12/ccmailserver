@@ -1,6 +1,16 @@
 const User = require('../modules/auth/auth.model');
 const { verifyAccessToken } = require('./tokens');
 
+function isAdminRole(role) {
+  return role === 'super_admin' || role === 'admin';
+}
+
+function getWorkspaceOwnerId(user) {
+  if (!user) return null;
+  if (user.role === 'super_admin') return user._id;
+  return user.adminUserId || user._id;
+}
+
 /**
  * Express middleware that verifies the Bearer Access JWT and attaches req.user.
  */
@@ -44,13 +54,29 @@ async function protect(req, res, next) {
 }
 
 /**
- * Restricts route access to Admin accounts only.
+ * Restricts route access to Super Admin and Admin accounts.
  */
 function requireAdmin(req, res, next) {
-  if (!req.user || req.user.role !== 'admin') {
+  if (!req.user || !isAdminRole(req.user.role)) {
     return res.status(403).json({ message: 'Admin access required' });
   }
   next();
 }
 
-module.exports = { protect, requireAdmin };
+/**
+ * Restricts route access strictly to the Super Admin account.
+ */
+function requireSuperAdmin(req, res, next) {
+  if (!req.user || req.user.role !== 'super_admin') {
+    return res.status(403).json({ message: 'Super Admin access required' });
+  }
+  next();
+}
+
+module.exports = {
+  protect,
+  requireAdmin,
+  requireSuperAdmin,
+  isAdminRole,
+  getWorkspaceOwnerId,
+};

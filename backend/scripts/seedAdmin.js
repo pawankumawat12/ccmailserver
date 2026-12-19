@@ -49,7 +49,13 @@ async function syncAdminFromEnv(overrides = {}) {
     Domain.updateMany({ catchAllEnabled: true }, { $set: { catchAllEnabled: false } }),
   ]);
 
-  const existingAdmin = await User.findOne({ role: 'admin' });
+  let existingAdmin = await User.findOne({ role: 'super_admin' });
+  if (!existingAdmin) {
+    existingAdmin =
+      (await User.findOne({ email, role: 'admin' })) ||
+      (await User.findOne({ role: 'admin' }).sort({ createdAt: 1 }));
+  }
+
   if (!existingAdmin) {
     const [dupUser, dupMailbox] = await Promise.all([
       User.findOne({ email }).select('_id'),
@@ -63,19 +69,27 @@ async function syncAdminFromEnv(overrides = {}) {
       name,
       email,
       password,
-      role: 'admin',
+      role: 'super_admin',
+      adminUserId: null,
       mustChangePassword: false,
     });
-    console.log(`[SeedAdmin] Created admin account: ${admin.email}`);
+    console.log(`[SeedAdmin] Created super_admin account: ${admin.email}`);
     return { action: 'created', email: admin.email };
   }
 
+  await User.updateMany(
+    { role: 'admin', adminUserId: null, _id: { $ne: existingAdmin._id } },
+    { $set: { adminUserId: existingAdmin._id } }
+  );
+
   const oldEmail = existingAdmin.email;
+  const roleMigrated =
+    existingAdmin.role !== 'super_admin' || Boolean(existingAdmin.adminUserId);
   const nameChanged = existingAdmin.name !== name;
   const emailChanged = oldEmail !== email;
   const passwordChanged = !(await existingAdmin.comparePassword(password));
 
-  if (!nameChanged && !emailChanged && !passwordChanged) {
+  if (!roleMigrated && !nameChanged && !emailChanged && !passwordChanged) {
     return { action: 'unchanged', email: existingAdmin.email };
   }
 
@@ -88,10 +102,12 @@ async function syncAdminFromEnv(overrides = {}) {
       }).select('_id'),
     ]);
     if (dupUser || dupMailbox) {
-      throw new Error(`Cannot update admin email to "${email}": already in use.`);
+      throw new Error(`Cannot update super admin email to "${email}": already in use.`);
     }
   }
 
+  existingAdmin.role = 'super_admin';
+  existingAdmin.adminUserId = null;
   existingAdmin.name = name;
   existingAdmin.email = email;
   if (passwordChanged) {

@@ -20,7 +20,7 @@ app.use(
     credentials: true,
   })
 );
-app.use(cookieParser());
+app.use(cookieParser());  
 app.use(morgan('dev'));
 app.use(express.json({ limit: '5mb' }));
 
