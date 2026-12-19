@@ -696,6 +696,12 @@ async function updateMailbox(req, res, next) {
       ? await User.findById(mailbox.memberUserId)
       : await User.findOne({ email: oldAddress, role: 'user' });
 
+    if (memberUser && memberUser.role !== 'user') {
+      return res.status(403).json({
+        message: 'Privileged admin accounts cannot be modified via mailbox management.',
+      });
+    }
+
     const cleanDisplayName =
       typeof rawDisplayName === 'string'
         ? rawDisplayName.trim() || newAddress.split('@')[0]
@@ -780,6 +786,12 @@ async function deleteMailbox(req, res, next) {
     }
 
     if (mailbox.memberUserId) {
+      const targetUser = await User.findById(mailbox.memberUserId).select('role');
+      if (targetUser && targetUser.role !== 'user') {
+        return res.status(403).json({
+          message: 'Privileged admin accounts cannot be deleted via mailbox management.',
+        });
+      }
       await RefreshToken.deleteMany({ userId: mailbox.memberUserId });
       await User.deleteOne({ _id: mailbox.memberUserId, role: 'user' });
     } else {

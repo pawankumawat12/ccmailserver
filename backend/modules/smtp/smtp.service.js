@@ -307,14 +307,11 @@ function startSmtpServer(io) {
                 date: saved.date,
                 hasAttachments: saved.attachments.length > 0,
               };
-              const notifyUserId = target.notifyUserId || target.userId;
-              if (target.userId) {
-                io.to(`workspace:${target.userId}`).emit('new_email', payload);
+              if (target.mailboxAddress) {
+                io.to(`mailbox:${target.mailboxAddress}`).emit('new_email', payload);
+              } else if (target.notifyUserId || target.userId) {
+                io.to(`user:${target.notifyUserId || target.userId}`).emit('new_email', payload);
               }
-              if (notifyUserId && String(notifyUserId) !== String(target.userId)) {
-                io.to(`user:${notifyUserId}`).emit('new_email', payload);
-              }
-              io.to(`mailbox:${target.mailboxAddress}`).emit('new_email', payload);
             }
 
             console.log(

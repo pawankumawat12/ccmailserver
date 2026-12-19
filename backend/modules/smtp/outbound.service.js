@@ -416,8 +416,6 @@ function scheduleExternalRetry({
         deliveryStatus: updated.deliveryStatus,
         deliveryError: updated.deliveryError,
       };
-      io.to(`workspace:${updated.userId}`).emit('email_status_updated', payload);
-      io.to(`user:${updated.userId}`).emit('email_status_updated', payload);
       if (updated.mailboxAddress) {
         io.to(`mailbox:${updated.mailboxAddress}`).emit('email_status_updated', payload);
       }

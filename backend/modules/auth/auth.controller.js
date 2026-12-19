@@ -266,12 +266,45 @@ async function updateTheme(req, res, next) {
 
 async function listAdmins(req, res, next) {
   try {
-    const admins = await User.find({ role: 'admin' })
-      .select('-password')
-      .sort({ createdAt: -1 })
-      .lean();
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 10));
+    const search = String(req.query.search || '').trim();
+    const status = String(req.query.status || 'all').trim().toLowerCase();
+
+    const filter = { role: 'admin' };
+    if (status === 'active') {
+      filter.isActive = { $ne: false };
+    } else if (status === 'disabled') {
+      filter.isActive = false;
+    }
+
+    if (search) {
+      const escaped = search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const regex = new RegExp(escaped, 'i');
+      filter.$or = [{ name: regex }, { email: regex }];
+    }
+
+    const skip = (page - 1) * limit;
+    const [admins, total, totalAdmins, activeAdmins, disabledAdmins, pendingSetupAdmins] =
+      await Promise.all([
+        User.find(filter).select('-password').sort({ createdAt: -1 }).skip(skip).limit(limit).lean(),
+        User.countDocuments(filter),
+        User.countDocuments({ role: 'admin' }),
+        User.countDocuments({ role: 'admin', isActive: { $ne: false } }),
+        User.countDocuments({ role: 'admin', isActive: false }),
+        User.countDocuments({ role: 'admin', mustChangePassword: true }),
+      ]);
+
+    const pages = Math.max(1, Math.ceil(total / limit));
     return res.json({
       admins: admins.map(serializeUser),
+      pagination: { page, limit, total, pages },
+      summary: {
+        totalAdmins,
+        activeAdmins,
+        disabledAdmins,
+        pendingSetupAdmins,
+      },
       primaryDomain: env.primaryDomain,
     });
   } catch (err) {

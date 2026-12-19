@@ -107,7 +107,14 @@ export const authApi = {
 };
 
 export const adminsApi = {
-  list: () => apiRequest('/api/auth/admins'),
+  list: (params = {}) => {
+    const qs = new URLSearchParams();
+    Object.entries(params).forEach(([key, val]) => {
+      if (val !== undefined && val !== null && val !== '') qs.set(key, String(val));
+    });
+    const query = qs.toString();
+    return apiRequest(query ? `/api/auth/admins?${query}` : '/api/auth/admins');
+  },
   create: (payload) =>
     apiRequest('/api/auth/admins', { method: 'POST', body: JSON.stringify(payload) }),
   update: (id, payload) =>

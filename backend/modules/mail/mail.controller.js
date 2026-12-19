@@ -33,37 +33,37 @@ function sanitizeDownloadFilename(name) {
   );
 }
 
+function getOwnMailboxAddress(user) {
+  if (!user) return '';
+  return String((isAdminRole(user.role) ? user.email : user.mailboxAddress) || '')
+    .trim()
+    .toLowerCase();
+}
+
 /**
- * Builds the MongoDB filter scope for Super Admin / Admin (shared server workspace)
- * or an individual User (only their own mailboxAddress).
+ * Builds strict per-account MongoDB filter scope: every user (Super Admin, Admin, or User)
+ * can access only emails belonging to their own email address.
  */
 async function buildEmailScope(user, extra = {}) {
-  if (!isAdminRole(user.role)) {
-    if (!user.adminUserId || !user.mailboxAddress) {
-      return { _id: null };
-    }
-    return {
-      userId: user.adminUserId,
-      mailboxAddress: user.mailboxAddress.toLowerCase(),
-      ...extra,
-    };
+  const ownerAdminId = getWorkspaceOwnerId(user);
+  const ownAddress = getOwnMailboxAddress(user);
+  if (!ownerAdminId || !ownAddress) {
+    return { _id: null };
   }
 
   return {
-    userId: getWorkspaceOwnerId(user),
+    userId: ownerAdminId,
+    mailboxAddress: ownAddress,
     ...extra,
   };
 }
 
 /**
- * Lists all emails visible to the authenticated user (admin = all mailboxes, user = own mailbox only).
+ * Lists emails belonging exclusively to the authenticated user's own email address.
  */
 async function getEmails(req, res, next) {
   try {
     const folder = typeof req.query.folder === 'string' ? req.query.folder : 'inbox';
-    const domain = typeof req.query.domain === 'string' ? req.query.domain : 'all';
-    const mailboxAddress =
-      typeof req.query.mailboxAddress === 'string' ? req.query.mailboxAddress : 'all';
     const search = typeof req.query.search === 'string' ? req.query.search : '';
     const unreadOnly = req.query.unreadOnly === 'true';
     const starredOnly = req.query.starredOnly === 'true';
@@ -77,13 +77,6 @@ async function getEmails(req, res, next) {
       filter.folder = { $ne: 'trash' };
     } else if (['inbox', 'sent', 'drafts', 'trash'].includes(folder)) {
       filter.folder = folder;
-    }
-
-    if (isAdminRole(req.user.role)) {
-      if (domain !== 'all') filter.domain = domain.toLowerCase();
-      if (mailboxAddress !== 'all') {
-        filter.mailboxAddress = mailboxAddress.toLowerCase();
-      }
     }
 
     if (unreadOnly) filter.isRead = false;
@@ -208,40 +201,29 @@ async function getEmailById(req, res, next) {
 async function resolveSenderContext(reqUser, requestedFromAddress = '') {
   const isAdminUser = isAdminRole(reqUser.role);
   const ownerAdminId = getWorkspaceOwnerId(reqUser);
+  const ownAddress = getOwnMailboxAddress(reqUser);
 
-  let senderEmail;
-  if (!isAdminUser) {
-    senderEmail = reqUser.mailboxAddress;
-  } else {
-    senderEmail = stripHeaderLineBreaks(requestedFromAddress).toLowerCase();
-    if (!senderEmail) {
-      const primaryMailbox = await Mailbox.findOne({
-        userId: ownerAdminId,
-        isActive: true,
-        $or: [
-          { memberUserId: reqUser._id },
-          { memberUserId: null },
-          { address: reqUser.email },
-        ],
-      }).sort({ createdAt: 1 });
-      senderEmail = primaryMailbox ? primaryMailbox.address : String(reqUser.email || '').toLowerCase();
-      if (!senderEmail) {
-        const err = new Error('Please create a unique mailbox first before sending emails.');
-        err.status = 400;
-        throw err;
-      }
-    }
+  if (!ownAddress) {
+    const err = new Error('Your account does not have an assigned email address.');
+    err.status = 400;
+    throw err;
   }
+
+  const requested = stripHeaderLineBreaks(requestedFromAddress).toLowerCase();
+  if (requested && requested !== ownAddress) {
+    const err = new Error('You can only send emails from your own email address.');
+    err.status = 403;
+    throw err;
+  }
+
+  const senderEmail = ownAddress;
 
   const matchedMailbox = await Mailbox.findOne({
     userId: ownerAdminId,
     address: senderEmail,
     isActive: true,
   });
-  const isAdminAccountFallback =
-    !matchedMailbox &&
-    isAdminUser &&
-    senderEmail === String(reqUser.email || '').toLowerCase();
+  const isAdminAccountFallback = !matchedMailbox && isAdminUser;
 
   if (!matchedMailbox && !isAdminAccountFallback) {
     const err = new Error(`Mailbox "${senderEmail}" does not exist or is inactive.`);

@@ -70,10 +70,6 @@ const ThemePickerModal = dynamic(
   () => import('@/components/ThemePickerModal').then((m) => m.ThemePickerModal),
   { ssr: false }
 );
-const AdminManagerModal = dynamic(
-  () => import('@/components/AdminManagerModal').then((m) => m.AdminManagerModal),
-  { ssr: false }
-);
 
 function isAdminRole(role) {
   return role === 'super_admin' || role === 'admin';
@@ -169,7 +165,6 @@ export default function GmailStyleMailPage() {
   const [sendingQuickReply, setSendingQuickReply] = useState(false);
 
   const [showDomains, setShowDomains] = useState(false);
-  const [showAdmins, setShowAdmins] = useState(false);
   const [showCompose, setShowCompose] = useState(false);
   const [showChangePassword, setShowChangePassword] = useState(false);
   const [composeDraft, setComposeDraft] = useState(null);
@@ -636,7 +631,11 @@ export default function GmailStyleMailPage() {
   }
 
   function openReply(email) {
-    const replyFrom = email.mailboxAddress || mailboxes[0]?.address || '';
+    const replyFrom = String(
+      (isAdminRole(user?.role) ? user?.email : user?.mailboxAddress || user?.email) || ''
+    )
+      .trim()
+      .toLowerCase();
     setComposeDraft({
       fromAddress: replyFrom,
       to: email.from?.address || '',
@@ -652,15 +651,11 @@ export default function GmailStyleMailPage() {
     if (!selectedEmail || !quickReplyText.trim()) return;
     setSendingQuickReply(true);
     try {
-      const isAdminUser = isAdminRole(user?.role);
-      const canUseEmailMailbox =
-        mailboxes.some((m) => m.address === selectedEmail.mailboxAddress) ||
-        (isAdminUser &&
-          user?.email &&
-          selectedEmail.mailboxAddress === user.email.toLowerCase());
-      const replyFrom = canUseEmailMailbox
-        ? selectedEmail.mailboxAddress
-        : mailboxes[0]?.address || user?.email || `admin@${domains[0]?.domain || 'local.test'}`;
+      const replyFrom = String(
+        (isAdminRole(user?.role) ? user?.email : user?.mailboxAddress || user?.email) || ''
+      )
+        .trim()
+        .toLowerCase();
       await mailApi.send({
         fromAddress: replyFrom,
         to: selectedEmail.from?.address,
@@ -717,28 +712,23 @@ export default function GmailStyleMailPage() {
 
   const isSuperAdmin = user?.role === 'super_admin';
   const isAdmin = isAdminRole(user?.role);
-  const hasAdminSelf =
-    isAdmin &&
-    user?.email &&
-    mailboxes.some((mb) => mb.address === user.email.toLowerCase());
-  const allSidebarMailboxes =
-    isAdmin && user?.email && !hasAdminSelf
-      ? [
-          ...mailboxes,
-          {
-            id: `admin-self-${user.id || 'account'}`,
-            address: user.email,
-            displayName: user.name || 'Admin',
-            domain: user.email.split('@')[1] || '',
-            isPrimaryAdmin: true,
-            hasLoginAccount: true,
-          },
-        ]
-      : mailboxes;
-  const visibleSidebarMailboxes =
-    domainFilter === 'all'
-      ? allSidebarMailboxes
-      : allSidebarMailboxes.filter((mb) => mb.domain === domainFilter);
+  const ownMailboxAddress = String(
+    (isAdmin ? user.email : user.mailboxAddress || user.email) || ''
+  )
+    .trim()
+    .toLowerCase();
+  const ownComposeMailboxes = ownMailboxAddress
+    ? [
+        {
+          id: `own-${user.id || 'account'}`,
+          address: ownMailboxAddress,
+          displayName: user.name || ownMailboxAddress.split('@')[0],
+          domain: ownMailboxAddress.split('@')[1] || '',
+          isPrimaryAdmin: true,
+          hasLoginAccount: true,
+        },
+      ]
+    : [];
   const safeSrcDoc = selectedEmail?.html ? buildSafeEmailSrcDoc(selectedEmail.html) : '';
   const allChecked = emails.length > 0 && selectedIds.length === emails.length;
   const activeTheme = getThemeById(themeId, customThemeImage);
@@ -869,266 +859,41 @@ export default function GmailStyleMailPage() {
         </button>
       </nav>
 
-      {/* Domains Search & Created Mailboxes */}
+      {/* Your Mailbox Identity */}
       <div
         className={`mt-5 flex-1 overflow-y-auto border-t pt-4 ${
           isDarkShell ? 'border-white/20' : 'border-[#e0e3eb]'
         }`}
       >
-        {isAdmin ? (
-          <>
-            {/* Domains + Search Bar */}
-            <div className="mb-4">
-              <div className="mb-2 flex items-center justify-between px-3">
-                <span
-                  className={`text-xs font-medium ${
-                    isDarkShell ? 'text-white/90' : 'text-[#444746]'
-                  }`}
-                >
-                  Domains
-                </span>
-                <button
-                  onClick={() => setShowDomains(true)}
-                  className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${
-                    isDarkShell
-                      ? 'text-white hover:bg-white/15'
-                      : 'text-[#0b57d0] hover:bg-[#e8f0fe]'
-                  }`}
-                  title="Add Domain / Manage DNS & Mailboxes"
-                >
-                  <Plus className="h-3.5 w-3.5" /> Add
-                </button>
-              </div>
-
-              {domains.length > 0 ? (
-                <>
-                  <div className="mb-2 px-2">
-                    <div
-                      className={`flex items-center rounded-full border px-2.5 py-1 focus-within:border-[#0b57d0] ${
-                        isDarkShell
-                          ? 'border-white/25 bg-white/15 focus-within:bg-white'
-                          : 'border-[#dadce0] bg-white'
-                      }`}
-                    >
-                      <Search
-                        className={`mr-1.5 h-3.5 w-3.5 shrink-0 ${
-                          isDarkShell ? 'text-white/75' : 'text-[#5f6368]'
-                        }`}
-                      />
-                      <input
-                        type="text"
-                        value={sidebarDomainQuery}
-                        onChange={(e) => setSidebarDomainQuery(e.target.value)}
-                        placeholder="Search domain..."
-                        className={`w-full bg-transparent text-xs outline-none ${
-                          isDarkShell
-                            ? 'text-white placeholder:text-white/70 focus:text-[#1f1f1f] focus:placeholder:text-[#80868b]'
-                            : 'text-[#1f1f1f] placeholder:text-[#80868b]'
-                        }`}
-                      />
-                      {sidebarDomainQuery && (
-                        <button
-                          type="button"
-                          onClick={() => setSidebarDomainQuery('')}
-                          className="ml-1 rounded-full p-0.5 text-[#5f6368] hover:bg-[#f1f3f4]"
-                          title="Clear domain search"
-                        >
-                          <X className="h-3 w-3" />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="px-1">
-                    <button
-                      onClick={() => {
-                        setDomainFilter('all');
-                        setMailboxFilter('all');
-                        setSelectedEmail(null);
-                        setMobileSidebarOpen(false);
-                      }}
-                      className={`mb-0.5 flex w-full items-center justify-between rounded-full px-3 py-1.5 text-xs transition ${
-                        domainFilter === 'all'
-                          ? isDarkShell
-                            ? 'bg-white/25 font-semibold text-white'
-                            : 'bg-[#e8f0fe] font-semibold text-[#0b57d0]'
-                          : navIdleClass
-                      }`}
-                    >
-                      <span>All Domains</span>
-                      <span className={`text-[11px] ${navBadgeClass}`}>
-                        {domainPagination.total || domains.length}
-                      </span>
-                    </button>
-
-                    <div className="max-h-36 space-y-0.5 overflow-y-auto pr-1">
-                      {filteredSidebarDomains.length === 0 ? (
-                        <div className={`px-3 py-2 text-[11px] ${navBadgeClass}`}>
-                          No matching domain
-                        </div>
-                      ) : (
-                        <>
-                          {filteredSidebarDomains.map((d) => {
-                            const domainMbCount =
-                              typeof d.mailboxCount === 'number'
-                                ? d.mailboxCount
-                                : mailboxes.filter((m) => m.domain === d.domain).length;
-                            const active = domainFilter === d.domain;
-                            return (
-                              <button
-                                key={d.id}
-                                onClick={() => {
-                                  setDomainFilter((cur) => (cur === d.domain ? 'all' : d.domain));
-                                  setMailboxFilter('all');
-                                  setSelectedEmail(null);
-                                  setMobileSidebarOpen(false);
-                                }}
-                                className={`flex w-full items-center justify-between rounded-full px-3 py-1.5 text-xs transition ${
-                                  active
-                                    ? 'bg-[#0b57d0] font-semibold text-white'
-                                    : navIdleClass
-                                }`}
-                              >
-                                <span className="truncate">@{d.domain}</span>
-                                <span
-                                  className={`ml-2 text-[11px] ${
-                                    active ? 'text-white/90' : navBadgeClass
-                                  }`}
-                                >
-                                  {domainMbCount}
-                                </span>
-                              </button>
-                            );
-                          })}
-                          {!debouncedDomainQuery.trim() &&
-                            domainPagination.page < domainPagination.pages && (
-                              <button
-                                type="button"
-                                onClick={loadMoreDomains}
-                                disabled={loadingMoreDomains}
-                                className={`mt-1 w-full rounded-full px-3 py-1 text-center text-[11px] font-medium disabled:opacity-50 ${
-                                  isDarkShell
-                                    ? 'text-white hover:bg-white/15'
-                                    : 'text-[#0b57d0] hover:bg-[#e8f0fe]'
-                                }`}
-                              >
-                                {loadingMoreDomains
-                                  ? 'Loading...'
-                                  : `Load more (${domains.length}/${domainPagination.total})`}
-                              </button>
-                            )}
-                        </>
-                      )}
-                    </div>
-                  </div>
-                </>
-              ) : (
-                <div className={`px-3 text-[11px] ${navBadgeClass}`}>
-                  No domain added yet.
-                </div>
-              )}
-            </div>
-
-            {/* Created Mailboxes (filtered by selected domain) */}
+        <div className="px-2">
+          <div
+            className={`mb-1.5 px-1 text-xs font-medium ${
+              isDarkShell ? 'text-white/90' : 'text-[#444746]'
+            }`}
+          >
+            Your Mailbox
+          </div>
+          <div
+            className={`rounded-2xl border px-3 py-2.5 text-xs ${
+              isDarkShell
+                ? 'border-white/25 bg-white/15 text-white'
+                : 'border-[#d3e3fd] bg-[#e8f0fe] text-[#0b57d0]'
+            }`}
+          >
+            <div className="truncate font-semibold">{ownMailboxAddress}</div>
             <div
-              className={`border-t pt-3 ${
-                isDarkShell ? 'border-white/20' : 'border-[#e0e3eb]'
+              className={`mt-0.5 text-[11px] ${
+                isDarkShell ? 'text-white/80' : 'text-[#444746]'
               }`}
             >
-              <div className="mb-2 flex items-center justify-between px-3">
-                <span
-                  className={`truncate text-xs font-medium ${
-                    isDarkShell ? 'text-white/90' : 'text-[#444746]'
-                  }`}
-                >
-                  {domainFilter === 'all' ? 'All Mailboxes' : `@${domainFilter} Mails`}
-                </span>
-                <button
-                  onClick={() => setShowDomains(true)}
-                  className={`rounded-full p-1 ${
-                    isDarkShell ? 'text-white/90 hover:bg-white/15' : 'text-[#444746] hover:bg-[#eaeef5]'
-                  }`}
-                  title="Create / Edit / Delete Mailboxes"
-                >
-                  <Plus className="h-4 w-4" />
-                </button>
-              </div>
-
-              <div className="max-h-44 space-y-0.5 overflow-y-auto px-1 pr-1.5">
-                {visibleSidebarMailboxes.length === 0 ? (
-                  <div className={`px-3 py-1.5 text-[11px] ${navBadgeClass}`}>
-                    {domainFilter === 'all'
-                      ? 'No mailbox created yet.'
-                      : `No mailbox created for @${domainFilter}.`}
-                  </div>
-                ) : (
-                  visibleSidebarMailboxes.map((mb) => {
-                    const bucket = stats.mailboxes?.find((sb) => sb.address === mb.address);
-                    return (
-                      <button
-                        key={mb.id}
-                        onClick={() => {
-                          setMailboxFilter((cur) => (cur === mb.address ? 'all' : mb.address));
-                          setSelectedEmail(null);
-                          setMobileSidebarOpen(false);
-                        }}
-                        title={`Filter mails for ${mb.address}`}
-                        className={`flex w-full items-center justify-between rounded-full px-3 py-1.5 text-xs transition ${
-                          mailboxFilter === mb.address
-                            ? isDarkShell
-                              ? 'bg-white/25 font-semibold text-white'
-                              : 'bg-[#e8f0fe] font-semibold text-[#0b57d0]'
-                            : navIdleClass
-                        }`}
-                      >
-                        <span className="truncate">{mb.address}</span>
-                        {bucket && (
-                          <span
-                            className={`ml-2 text-[11px] ${
-                              bucket.unread > 0
-                                ? isDarkShell
-                                  ? 'font-bold text-white'
-                                  : 'font-bold text-[#0b57d0]'
-                                : navBadgeClass
-                            }`}
-                          >
-                            {bucket.unread > 0 ? bucket.unread : bucket.total}
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })
-                )}
-              </div>
-            </div>
-          </>
-        ) : (
-          <div className="px-2">
-            <div
-              className={`mb-1.5 px-1 text-xs font-medium ${
-                isDarkShell ? 'text-white/90' : 'text-[#444746]'
-              }`}
-            >
-              Your Mailbox
-            </div>
-            <div
-              className={`rounded-2xl border px-3 py-2.5 text-xs ${
-                isDarkShell
-                  ? 'border-white/25 bg-white/15 text-white'
-                  : 'border-[#d3e3fd] bg-[#e8f0fe] text-[#0b57d0]'
-              }`}
-            >
-              <div className="truncate font-semibold">{user.mailboxAddress || user.email}</div>
-              <div
-                className={`mt-0.5 text-[11px] ${
-                  isDarkShell ? 'text-white/80' : 'text-[#444746]'
-                }`}
-              >
-                Private mailbox session
-              </div>
+              {isSuperAdmin
+                ? 'Private Super Admin mailbox'
+                : isAdmin
+                  ? 'Private Admin mailbox'
+                  : 'Private mailbox session'}
             </div>
           </div>
-        )}
+        </div>
       </div>
     </div>
   );
@@ -1442,7 +1207,7 @@ export default function GmailStyleMailPage() {
         <div className="relative flex shrink-0 items-center gap-0.5 sm:gap-1.5">
           {isSuperAdmin && (
             <button
-              onClick={() => setShowAdmins(true)}
+              onClick={() => router.push('/admins')}
               className={`inline-flex items-center gap-1.5 rounded-full p-2 text-xs font-medium sm:px-3 sm:py-2 ${
                 isDarkShell
                   ? 'text-white hover:bg-white/15'
@@ -1624,7 +1389,7 @@ export default function GmailStyleMailPage() {
                       <button
                         onClick={() => {
                           setShowProfileMenu(false);
-                          setShowAdmins(true);
+                          router.push('/admins');
                         }}
                         className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-full border border-[#0b57d0] py-1.5 text-xs font-medium text-[#0b57d0] hover:bg-[#f0f4f9]"
                       >
@@ -1834,17 +1599,6 @@ export default function GmailStyleMailPage() {
                 </div>
 
                 <div className="flex items-center gap-2 text-xs text-[#5f6368]">
-                  {(mailboxFilter !== 'all' || domainFilter !== 'all') && (
-                    <button
-                      onClick={() => {
-                        setMailboxFilter('all');
-                        setDomainFilter('all');
-                      }}
-                      className="rounded-full bg-[#e8f0fe] px-2.5 py-0.5 text-[11px] font-medium text-[#0b57d0]"
-                    >
-                      {mailboxFilter !== 'all' ? mailboxFilter : `@${domainFilter}`} ×
-                    </button>
-                  )}
                   <span>
                     {emails.length > 0 ? `1–${emails.length} of ${emails.length}` : '0 messages'}
                   </span>
@@ -1900,59 +1654,25 @@ export default function GmailStyleMailPage() {
                     </div>
                     <p className="text-base font-medium text-[#1f1f1f]">Your inbox is empty</p>
                     <p className="mt-1 max-w-sm text-xs text-[#5f6368]">
-                      {isAdmin ? (
-                        domainFilter !== 'all' || mailboxFilter !== 'all' ? (
-                          <>
-                            Showing mails filtered by{' '}
-                            <strong>
-                              {mailboxFilter !== 'all' ? mailboxFilter : `@${domainFilter}`}
-                            </strong>
-                            . Click <strong>Show All Mails</strong> to view all mailbox
-                            emails.
-                          </>
-                        ) : (
-                          <>
-                            All incoming and outgoing emails across your domains and mailboxes
-                            will appear here automatically.
-                          </>
-                        )
-                      ) : (
-                        <>
-                          Emails sent to <strong>{user.mailboxAddress || user.email}</strong> will
-                          appear here automatically.
-                        </>
-                      )}
+                      Emails sent to <strong>{ownMailboxAddress}</strong> will appear here
+                      automatically.
                     </p>
                     <div className="mt-4 flex flex-wrap justify-center gap-2">
-                      {isAdmin ? (
-                        <>
-                          {(domainFilter !== 'all' || mailboxFilter !== 'all') && (
-                            <button
-                              onClick={() => {
-                                setDomainFilter('all');
-                                setMailboxFilter('all');
-                              }}
-                              className="inline-flex items-center gap-1.5 rounded-full bg-[#0b57d0] px-4 py-2 text-xs font-medium text-white hover:bg-[#0842a0]"
-                            >
-                              Show All Mails
-                            </button>
-                          )}
-                          <button
-                            onClick={() => setShowDomains(true)}
-                            className="inline-flex items-center gap-1.5 rounded-full border border-[#dadce0] px-4 py-2 text-xs font-medium text-[#444746] hover:bg-[#f1f3f4]"
-                          >
-                            <Globe className="h-3.5 w-3.5" /> Manage Mailboxes
-                          </button>
-                        </>
-                      ) : (
+                      <button
+                        onClick={() => {
+                          setComposeDraft(null);
+                          setShowCompose(true);
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-full bg-[#c2e7ff] px-4 py-2 text-xs font-medium text-[#001d35] hover:bg-[#b2ddf9]"
+                      >
+                        <Pencil className="h-3.5 w-3.5" /> Compose Mail
+                      </button>
+                      {isAdmin && (
                         <button
-                          onClick={() => {
-                            setComposeDraft(null);
-                            setShowCompose(true);
-                          }}
-                          className="inline-flex items-center gap-1.5 rounded-full bg-[#c2e7ff] px-4 py-2 text-xs font-medium text-[#001d35] hover:bg-[#b2ddf9]"
+                          onClick={() => setShowDomains(true)}
+                          className="inline-flex items-center gap-1.5 rounded-full border border-[#dadce0] px-4 py-2 text-xs font-medium text-[#444746] hover:bg-[#f1f3f4]"
                         >
-                          <Pencil className="h-3.5 w-3.5" /> Compose Mail
+                          <Globe className="h-3.5 w-3.5" /> Manage Mailboxes
                         </button>
                       )}
                     </div>
@@ -2183,21 +1903,11 @@ export default function GmailStyleMailPage() {
         />
       )}
 
-      {isSuperAdmin && showAdmins && (
-        <AdminManagerModal
-          isOpen={showAdmins}
-          onClose={() => setShowAdmins(false)}
-          onChanged={() => {
-            showToast('Admin accounts updated');
-          }}
-        />
-      )}
-
       {showCompose && (
         <ComposeModal
           isOpen={showCompose}
           onClose={() => setShowCompose(false)}
-          mailboxes={allSidebarMailboxes}
+          mailboxes={ownComposeMailboxes}
           domains={domains}
           initialDraft={composeDraft}
           onOpenDomains={
