@@ -12,6 +12,11 @@ const env = require('../../config/env');
 
 const DOMAIN_REGEX = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}$/;
 
+function isDefaultPrimaryDomain(domain) {
+  const clean = String(domain || '').trim().toLowerCase();
+  return Boolean(clean && env.primaryDomain && clean === env.primaryDomain);
+}
+
 function isLocalTestDomainName(domain) {
   const clean = String(domain || '').trim().toLowerCase();
   return clean === 'local.test' || clean.endsWith('.test') || clean.endsWith('.local');
@@ -124,6 +129,7 @@ function serializeDomain(doc, { includeDns = true, mailboxCount } = {}) {
     mailHost: doc.mailHost,
     dkimSelector: doc.dkimSelector,
     catchAllEnabled: doc.catchAllEnabled,
+    isDefault: isDefaultPrimaryDomain(doc.domain),
     lastDnsCheck: doc.lastDnsCheck,
     createdAt: doc.createdAt,
   };
@@ -247,13 +253,17 @@ async function listDomains(req, res, next) {
         : [];
     const countMap = new Map(countsAgg.map((c) => [c._id, c.count]));
 
-    return res.json({
-      domains: domains.map((d) =>
+    const serializedDomains = domains
+      .map((d) =>
         serializeDomain(d, {
           includeDns,
           mailboxCount: countMap.get(d.domain) || 0,
         })
-      ),
+      )
+      .sort((a, b) => Number(Boolean(b.isDefault)) - Number(Boolean(a.isDefault)));
+
+    return res.json({
+      domains: serializedDomains,
       mailboxes: mailboxes.map((mb) => serializeMailbox(mb, req.user)),
       domainPagination: {
         page: dPage,
@@ -329,14 +339,23 @@ async function updateDomain(req, res, next) {
     }
 
     const ownerAdminId = getWorkspaceOwnerId(req.user);
-    const updated = await Domain.findOneAndUpdate(
-      { _id: req.params.id, userId: ownerAdminId },
-      { $set: updates },
-      { new: true }
-    );
-    if (!updated) return res.status(404).json({ message: 'Domain not found' });
+    const domainDoc = await Domain.findOne({ _id: req.params.id, userId: ownerAdminId });
+    if (!domainDoc) return res.status(404).json({ message: 'Domain not found' });
+    if (isDefaultPrimaryDomain(domainDoc.domain)) {
+      return res.status(400).json({
+        message: `Default domain (${domainDoc.domain}) cannot be modified.`,
+      });
+    }
 
-    return res.json({ domain: serializeDomain(updated) });
+    if (typeof updates.catchAllEnabled === 'boolean') {
+      domainDoc.catchAllEnabled = updates.catchAllEnabled;
+    }
+    if (updates.mailHost) {
+      domainDoc.mailHost = updates.mailHost;
+    }
+    await domainDoc.save();
+
+    return res.json({ domain: serializeDomain(domainDoc) });
   } catch (err) {
     next(err);
   }
@@ -421,6 +440,11 @@ async function deleteDomain(req, res, next) {
     const ownerAdminId = getWorkspaceOwnerId(req.user);
     const domainDoc = await Domain.findOne({ _id: req.params.id, userId: ownerAdminId });
     if (!domainDoc) return res.status(404).json({ message: 'Domain not found' });
+    if (isDefaultPrimaryDomain(domainDoc.domain)) {
+      return res.status(400).json({
+        message: `Default domain (${domainDoc.domain}) cannot be deleted.`,
+      });
+    }
 
     await removeDomainsWithData(ownerAdminId, [domainDoc]);
     return res.json({ message: 'Domain, mailboxes, and emails deleted' });
@@ -447,6 +471,11 @@ async function bulkDeleteDomains(req, res, next) {
     });
     if (domainDocs.length === 0) {
       return res.status(404).json({ message: 'No matching domains found' });
+    }
+    if (domainDocs.some((d) => isDefaultPrimaryDomain(d.domain))) {
+      return res.status(400).json({
+        message: `Default domain (${env.primaryDomain}) cannot be deleted.`,
+      });
     }
 
     const deletedCount = await removeDomainsWithData(ownerAdminId, domainDocs);

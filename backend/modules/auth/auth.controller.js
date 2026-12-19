@@ -2,6 +2,7 @@ const mongoose = require('mongoose');
 const User = require('./auth.model');
 const Mailbox = require('../domains/mailbox.model');
 const RefreshToken = require('./refreshToken.model');
+const env = require('../../config/env');
 const {
   signAccessToken,
   signRefreshToken,
@@ -12,6 +13,7 @@ const {
 } = require('../../utils/tokens');
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const LOCAL_PART_REGEX = /^[a-z0-9._+-]{1,64}$/;
 
 function validatePassword(password, label = 'Password') {
   const str = String(password || '');
@@ -268,7 +270,10 @@ async function listAdmins(req, res, next) {
       .select('-password')
       .sort({ createdAt: -1 })
       .lean();
-    return res.json({ admins: admins.map(serializeUser) });
+    return res.json({
+      admins: admins.map(serializeUser),
+      primaryDomain: env.primaryDomain,
+    });
   } catch (err) {
     next(err);
   }
@@ -277,15 +282,33 @@ async function listAdmins(req, res, next) {
 async function createAdmin(req, res, next) {
   try {
     const rawName = String(req.body?.name || '').trim();
-    const email = String(req.body?.email || '').trim().toLowerCase();
+    const rawLocalPart = String(req.body?.localPart || '').trim().toLowerCase();
+    const rawEmail = String(req.body?.email || '').trim().toLowerCase();
     const password = String(req.body?.password || '');
 
     if (rawName.length > 80) {
       return res.status(400).json({ message: 'Admin name must be 80 characters or fewer' });
     }
-    if (!EMAIL_REGEX.test(email)) {
-      return res.status(400).json({ message: 'Enter a valid email address' });
+
+    let email = rawEmail;
+    if (rawLocalPart) {
+      if (!LOCAL_PART_REGEX.test(rawLocalPart)) {
+        return res.status(400).json({
+          message: 'Username may contain letters, numbers, dots, underscores, +, or hyphens',
+        });
+      }
+      email = `${rawLocalPart}@${env.primaryDomain}`;
+    } else {
+      if (!EMAIL_REGEX.test(email)) {
+        return res.status(400).json({ message: 'Enter a valid email address' });
+      }
+      if (!email.endsWith(`@${env.primaryDomain}`)) {
+        return res.status(400).json({
+          message: `Admin email must use the default @${env.primaryDomain} domain`,
+        });
+      }
     }
+
     const name = rawName || email.split('@')[0] || 'Admin';
     const passwordErr = validatePassword(password, 'Password');
     if (passwordErr) {
@@ -344,10 +367,31 @@ async function updateAdmin(req, res, next) {
       admin.name = cleanName;
     }
 
-    if (typeof req.body?.email === 'string') {
+    if (typeof req.body?.localPart === 'string' && req.body.localPart.trim()) {
+      const cleanLocal = req.body.localPart.trim().toLowerCase();
+      if (!LOCAL_PART_REGEX.test(cleanLocal)) {
+        return res.status(400).json({
+          message: 'Username may contain letters, numbers, dots, underscores, +, or hyphens',
+        });
+      }
+      const nextEmail = `${cleanLocal}@${env.primaryDomain}`;
+      if (nextEmail !== admin.email) {
+        const dup = await User.findOne({ email: nextEmail, _id: { $ne: admin._id } }).select('_id');
+        if (dup) {
+          return res.status(409).json({ message: `Email ${nextEmail} is already in use` });
+        }
+        admin.email = nextEmail;
+        shouldRevokeTokens = true;
+      }
+    } else if (typeof req.body?.email === 'string') {
       const cleanEmail = req.body.email.trim().toLowerCase();
       if (!EMAIL_REGEX.test(cleanEmail)) {
         return res.status(400).json({ message: 'Enter a valid email address' });
+      }
+      if (!cleanEmail.endsWith(`@${env.primaryDomain}`)) {
+        return res.status(400).json({
+          message: `Admin email must use the default @${env.primaryDomain} domain`,
+        });
       }
       if (cleanEmail !== admin.email) {
         const dup = await User.findOne({ email: cleanEmail, _id: { $ne: admin._id } }).select('_id');

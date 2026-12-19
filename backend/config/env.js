@@ -42,6 +42,30 @@ function resolveCookieSameSite(val) {
   return 'lax';
 }
 
+const PUBLIC_CONSUMER_DOMAINS = new Set([
+  'gmail.com',
+  'googlemail.com',
+  'yahoo.com',
+  'outlook.com',
+  'hotmail.com',
+  'live.com',
+  'icloud.com',
+  'proton.me',
+  'protonmail.com',
+]);
+
+function resolvePrimaryDomain(mailDomainVal, seedEmailVal) {
+  const cleanMailDomain = toStr(mailDomainVal, 'local.test').toLowerCase();
+  if (cleanMailDomain && cleanMailDomain !== 'local.test') {
+    return cleanMailDomain;
+  }
+  const emailDomain = String(seedEmailVal || '').split('@')[1]?.trim().toLowerCase() || '';
+  if (emailDomain && emailDomain !== 'local.test' && !PUBLIC_CONSUMER_DOMAINS.has(emailDomain)) {
+    return emailDomain;
+  }
+  return 'closedcircuit.in';
+}
+
 const nodeEnv = toStr(process.env.NODE_ENV, 'development');
 const isProduction = nodeEnv === 'production';
 const allowedOrigins = parseAllowedOrigins(process.env.CLIENT_URL);
@@ -54,6 +78,10 @@ const cookieSecure =
     : explicitCookieSecure !== null
       ? explicitCookieSecure
       : isProduction && allOriginsHttps;
+
+const mailDomain = toStr(process.env.MAIL_DOMAIN, 'local.test').toLowerCase();
+const seedAdminEmail = toStr(process.env.SEED_ADMIN_EMAIL).toLowerCase();
+const primaryDomain = resolvePrimaryDomain(mailDomain, seedAdminEmail);
 
 const env = Object.freeze({
   nodeEnv,
@@ -73,7 +101,8 @@ const env = Object.freeze({
   jwtRefreshExpires: toStr(process.env.JWT_REFRESH_EXPIRES, '7d'),
   encryptionKey: toStr(process.env.ENCRYPTION_KEY),
 
-  mailDomain: toStr(process.env.MAIL_DOMAIN, 'local.test').toLowerCase(),
+  mailDomain,
+  primaryDomain,
   serverPublicIp: toStr(process.env.SERVER_PUBLIC_IP),
   strictLocalDomains: toBool(process.env.STRICT_LOCAL_DOMAINS, false),
 
@@ -90,7 +119,7 @@ const env = Object.freeze({
   smtpIpFamily: toNum(process.env.SMTP_IP_FAMILY, 4),
 
   seedAdminName: toStr(process.env.SEED_ADMIN_NAME, 'Admin') || 'Admin',
-  seedAdminEmail: toStr(process.env.SEED_ADMIN_EMAIL).toLowerCase(),
+  seedAdminEmail,
   seedAdminPassword: process.env.SEED_ADMIN_PASSWORD ? String(process.env.SEED_ADMIN_PASSWORD) : '',
 });
 

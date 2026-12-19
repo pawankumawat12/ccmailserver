@@ -6,6 +6,35 @@ const RefreshToken = require('../modules/auth/refreshToken.model');
 const Mailbox = require('../modules/domains/mailbox.model');
 const Domain = require('../modules/domains/domain.model');
 const Email = require('../modules/mail/email.model');
+const { generateDkimKeyPair } = require('../modules/domains/dkim.utils');
+const { encryptSecret } = require('../utils/crypto');
+
+async function ensurePrimaryDomain(superAdminId) {
+  const domainName = env.primaryDomain;
+  if (!superAdminId || !domainName) return null;
+
+  const existing = await Domain.findOne({ domain: domainName });
+  if (existing) {
+    if (String(existing.userId) !== String(superAdminId)) {
+      existing.userId = superAdminId;
+      await existing.save();
+    }
+    return existing;
+  }
+
+  const keys = generateDkimKeyPair();
+  const created = await Domain.create({
+    userId: superAdminId,
+    domain: domainName,
+    mailHost: env.smtpSharedMxHost || `mail.${domainName}`,
+    dkimSelector: 'default',
+    dkimPublicKey: keys.publicKeyBase64,
+    encryptedDkimPrivateKey: encryptSecret(keys.privateKeyPem),
+    catchAllEnabled: false,
+  });
+  console.log(`[SeedAdmin] Created default primary domain: ${created.domain}`);
+  return created;
+}
 
 function parseCliArgs(argv) {
   const args = {};
@@ -33,6 +62,10 @@ async function syncAdminFromEnv(overrides = {}) {
   const password = String(overrides.password ?? env.seedAdminPassword ?? '');
 
   if (!email || !password) {
+    const existingSuper = await User.findOne({ role: 'super_admin' }).select('_id');
+    if (existingSuper) {
+      await ensurePrimaryDomain(existingSuper._id);
+    }
     return { action: 'skipped', reason: 'SEED_ADMIN_EMAIL or SEED_ADMIN_PASSWORD not set' };
   }
 
@@ -73,6 +106,7 @@ async function syncAdminFromEnv(overrides = {}) {
       adminUserId: null,
       mustChangePassword: false,
     });
+    await ensurePrimaryDomain(admin._id);
     console.log(`[SeedAdmin] Created super_admin account: ${admin.email}`);
     return { action: 'created', email: admin.email };
   }
@@ -90,6 +124,7 @@ async function syncAdminFromEnv(overrides = {}) {
   const passwordChanged = !(await existingAdmin.comparePassword(password));
 
   if (!roleMigrated && !nameChanged && !emailChanged && !passwordChanged) {
+    await ensurePrimaryDomain(existingAdmin._id);
     return { action: 'unchanged', email: existingAdmin.email };
   }
 
@@ -155,6 +190,7 @@ async function syncAdminFromEnv(overrides = {}) {
     );
   }
 
+  await ensurePrimaryDomain(existingAdmin._id);
   console.log(`[SeedAdmin] Updated admin account from .env: ${existingAdmin.email}`);
   return { action: 'updated', email: existingAdmin.email };
 }

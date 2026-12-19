@@ -13,17 +13,19 @@ import {
   AlertCircle,
   UserCheck,
   UserX,
+  AtSign,
 } from 'lucide-react';
 import { adminsApi } from '@/lib/api';
 
 export function AdminManagerModal({ isOpen, onClose, onChanged }) {
   const [admins, setAdmins] = useState([]);
+  const [primaryDomain, setPrimaryDomain] = useState('closedcircuit.in');
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [statusMessage, setStatusMessage] = useState('');
 
-  const [email, setEmail] = useState('');
+  const [localPart, setLocalPart] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
 
@@ -39,6 +41,9 @@ export function AdminManagerModal({ isOpen, onClose, onChanged }) {
     try {
       const res = await adminsApi.list();
       setAdmins(res.admins || []);
+      if (res.primaryDomain) {
+        setPrimaryDomain(res.primaryDomain);
+      }
     } catch (err) {
       setError(err.message || 'Failed to load admins');
     } finally {
@@ -63,11 +68,12 @@ export function AdminManagerModal({ isOpen, onClose, onChanged }) {
     setStatusMessage('');
     setBusy('create');
     try {
+      const cleanLocal = localPart.trim().toLowerCase().replace(/@.*$/, '');
       const res = await adminsApi.create({
-        email: email.trim(),
+        localPart: cleanLocal,
         password,
       });
-      setEmail('');
+      setLocalPart('');
       setPassword('');
       setStatusMessage(res.message || 'Admin created.');
       await loadAdmins();
@@ -185,14 +191,20 @@ export function AdminManagerModal({ isOpen, onClose, onChanged }) {
           >
             <h3 className="mb-3 text-sm font-medium text-[#1f1f1f]">Create New Admin</h3>
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-              <input
-                type="email"
-                required
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="admin@company.com"
-                className="min-w-0 w-full rounded-xl border border-[#dadce0] bg-white px-3 py-2 text-sm text-[#1f1f1f] outline-none focus:border-[#0b57d0]"
-              />
+              <div className="flex min-w-0 items-center rounded-xl border border-[#dadce0] bg-white px-3 focus-within:border-[#0b57d0]">
+                <AtSign className="mr-1.5 h-4 w-4 shrink-0 text-[#5f6368]" />
+                <input
+                  type="text"
+                  required
+                  value={localPart}
+                  onChange={(e) => setLocalPart(e.target.value)}
+                  placeholder="username (e.g. pawan)"
+                  className="min-w-0 w-full bg-transparent py-2 text-sm text-[#1f1f1f] outline-none"
+                />
+                <span className="shrink-0 text-xs font-medium text-[#5f6368]">
+                  @{primaryDomain}
+                </span>
+              </div>
               <div className="relative min-w-0">
                 <input
                   type={showPassword ? 'text' : 'password'}

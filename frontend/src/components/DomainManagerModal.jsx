@@ -531,7 +531,9 @@ export function DomainManagerModal({ isOpen, onClose, domains = [], mailboxes = 
                       <button
                         type="button"
                         onClick={() => {
-                          const visibleIds = visibleDomains.map((d) => d.id);
+                          const visibleIds = visibleDomains
+                            .filter((d) => !d.isDefault)
+                            .map((d) => d.id);
                           const allSelected =
                             visibleIds.length > 0 &&
                             visibleIds.every((id) => selectedDomainIds.includes(id));
@@ -546,8 +548,10 @@ export function DomainManagerModal({ isOpen, onClose, domains = [], mailboxes = 
                         }}
                         className="rounded-full border border-[#dadce0] bg-white px-3 py-1.5 text-xs font-medium text-[#444746] hover:bg-[#f1f3f4]"
                       >
-                        {visibleDomains.length > 0 &&
-                        visibleDomains.every((d) => selectedDomainIds.includes(d.id))
+                        {visibleDomains.some((d) => !d.isDefault) &&
+                        visibleDomains
+                          .filter((d) => !d.isDefault)
+                          .every((d) => selectedDomainIds.includes(d.id))
                           ? 'Unselect All'
                           : 'Select All'}
                       </button>
@@ -675,12 +679,16 @@ export function DomainManagerModal({ isOpen, onClose, domains = [], mailboxes = 
                   {visibleDomains.map((d) => {
                     const isChecked = selectedDomainIds.includes(d.id);
                     const isActive = activeDomain?.id === d.id;
+                    const isLockedInSelect = selectMode && Boolean(d.isDefault);
                     return (
                       <button
                         key={d.id}
                         type="button"
+                        disabled={isLockedInSelect}
+                        title={isLockedInSelect ? 'Default domain cannot be deleted' : undefined}
                         onClick={() => {
                           if (selectMode) {
+                            if (d.isDefault) return;
                             toggleDomainSelection(d.id);
                           } else {
                             setSelectedDomainId(d.id);
@@ -688,22 +696,30 @@ export function DomainManagerModal({ isOpen, onClose, domains = [], mailboxes = 
                           }
                         }}
                         className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-3.5 py-1.5 text-xs font-medium transition ${
-                          selectMode
-                            ? isChecked
-                              ? 'border border-[#c5221f] bg-[#fce8e6] text-[#b3261e]'
-                              : 'border border-[#dadce0] bg-white text-[#444746] hover:bg-[#f1f3f4]'
-                            : isActive
-                              ? 'bg-[#d3e3fd] text-[#041e49]'
-                              : 'border border-[#dadce0] bg-white text-[#444746] hover:bg-[#f1f3f4]'
+                          isLockedInSelect
+                            ? 'cursor-not-allowed border border-[#dadce0] bg-[#f1f3f4] text-[#80868b] opacity-70'
+                            : selectMode
+                              ? isChecked
+                                ? 'border border-[#c5221f] bg-[#fce8e6] text-[#b3261e]'
+                                : 'border border-[#dadce0] bg-white text-[#444746] hover:bg-[#f1f3f4]'
+                              : isActive
+                                ? 'bg-[#d3e3fd] text-[#041e49]'
+                                : 'border border-[#dadce0] bg-white text-[#444746] hover:bg-[#f1f3f4]'
                         }`}
                       >
                         {selectMode &&
+                          !d.isDefault &&
                           (isChecked ? (
                             <CheckSquare className="h-3.5 w-3.5 shrink-0 text-[#c5221f]" />
                           ) : (
                             <Square className="h-3.5 w-3.5 shrink-0 text-[#80868b]" />
                           ))}
                         <span>@{d.domain}</span>
+                        {d.isDefault && (
+                          <span className="rounded-full bg-[#e8f0fe] px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-[#0b57d0]">
+                            Default
+                          </span>
+                        )}
                       </button>
                     );
                   })}
@@ -768,17 +784,26 @@ export function DomainManagerModal({ isOpen, onClose, domains = [], mailboxes = 
                     </p>
                   </div>
                   <div className="flex items-center gap-3">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setDeleteDomainInput('');
-                        setDeleteDomainTarget({ id: activeDomain.id, domain: activeDomain.domain });
-                      }}
-                      disabled={busy === `del-dom-${activeDomain.id}`}
-                      className="inline-flex items-center gap-1 rounded-full border border-[#f2b8b5] px-2.5 py-1 text-[11px] font-medium text-[#c5221f] hover:bg-[#fce8e6] disabled:opacity-50"
-                    >
-                      <Trash2 className="h-3 w-3" /> Delete Domain
-                    </button>
+                    {activeDomain.isDefault ? (
+                      <span
+                        title="Default primary domain cannot be edited or deleted"
+                        className="inline-flex items-center gap-1 rounded-full border border-[#d3e3fd] bg-[#e8f0fe] px-2.5 py-1 text-[11px] font-medium text-[#0b57d0]"
+                      >
+                        <ShieldCheck className="h-3 w-3" /> Default Domain
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDeleteDomainInput('');
+                          setDeleteDomainTarget({ id: activeDomain.id, domain: activeDomain.domain });
+                        }}
+                        disabled={busy === `del-dom-${activeDomain.id}`}
+                        className="inline-flex items-center gap-1 rounded-full border border-[#f2b8b5] px-2.5 py-1 text-[11px] font-medium text-[#c5221f] hover:bg-[#fce8e6] disabled:opacity-50"
+                      >
+                        <Trash2 className="h-3 w-3" /> Delete Domain
+                      </button>
+                    )}
                   </div>
                 </div>
 
