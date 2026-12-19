@@ -700,12 +700,8 @@ export default function AdminsPage() {
 
       {/* Create Admin Popup */}
       {showCreateModal && (
-        <div
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 p-0 backdrop-blur-[1px] sm:items-center sm:p-4"
-          onClick={() => busy !== 'create' && setShowCreateModal(false)}
-        >
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 p-0 backdrop-blur-[1px] sm:items-center sm:p-4">
           <form
-            onClick={(e) => e.stopPropagation()}
             onSubmit={handleCreateSubmit}
             className="w-full max-w-md overflow-hidden rounded-t-3xl bg-white shadow-2xl sm:rounded-3xl"
           >
@@ -818,12 +814,8 @@ export default function AdminsPage() {
 
       {/* Edit / Reset Password Popup */}
       {editTarget && (
-        <div
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 p-0 backdrop-blur-[1px] sm:items-center sm:p-4"
-          onClick={() => busy !== `edit-${editTarget.id}` && setEditTarget(null)}
-        >
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 p-0 backdrop-blur-[1px] sm:items-center sm:p-4">
           <form
-            onClick={(e) => e.stopPropagation()}
             onSubmit={handleEditSubmit}
             className="w-full max-w-md overflow-hidden rounded-t-3xl bg-white shadow-2xl sm:rounded-3xl"
           >
@@ -936,14 +928,8 @@ export default function AdminsPage() {
 
       {/* Delete Confirmation Popup */}
       {deleteTarget && (
-        <div
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/45 p-0 backdrop-blur-[1px] sm:items-center sm:p-4"
-          onClick={() => busy !== `del-${deleteTarget.id}` && setDeleteTarget(null)}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md overflow-hidden rounded-t-3xl bg-white shadow-2xl sm:rounded-3xl"
-          >
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/45 p-0 backdrop-blur-[1px] sm:items-center sm:p-4">
+          <div className="w-full max-w-md overflow-hidden rounded-t-3xl bg-white shadow-2xl sm:rounded-3xl">
             <div className="flex items-center justify-between border-b border-[#eceff1] px-5 py-4">
               <div className="flex items-center gap-2">
                 <AlertCircle className="h-4 w-4 text-[#c5221f]" />

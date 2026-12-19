@@ -1262,12 +1262,7 @@ export default function GmailStyleMailPage() {
           </button>
 
           {showQuickSettings && (
-            <>
-              <div
-                className="fixed inset-0 z-40"
-                onClick={() => setShowQuickSettings(false)}
-              />
-              <div className="absolute right-0 top-12 z-50 w-[min(20rem,calc(100vw-1.5rem))] rounded-3xl border border-[#e0e3eb] bg-white p-4 text-[#1f1f1f] shadow-xl">
+            <div className="absolute right-0 top-12 z-50 w-[min(20rem,calc(100vw-1.5rem))] rounded-3xl border border-[#e0e3eb] bg-white p-4 text-[#1f1f1f] shadow-xl">
                 <div className="mb-3 flex items-center justify-between">
                   <span className="text-sm font-medium text-[#1f1f1f]">Quick settings</span>
                   <button
@@ -1335,7 +1330,6 @@ export default function GmailStyleMailPage() {
                   </div>
                 </div>
               </div>
-            </>
           )}
 
           {/* Profile Avatar Dropdown */}

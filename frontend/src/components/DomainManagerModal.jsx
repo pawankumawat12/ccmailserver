@@ -1216,16 +1216,8 @@ export function DomainManagerModal({ isOpen, onClose, domains = [], mailboxes = 
       </div>
 
       {deleteDomainTarget && (
-        <div
-          className="fixed inset-0 z-[60] flex items-end justify-center bg-black/50 p-0 backdrop-blur-[1px] sm:items-center sm:p-4"
-          onClick={() => {
-            if (busy === `del-dom-${deleteDomainTarget.id}`) return;
-            setDeleteDomainTarget(null);
-            setDeleteDomainInput('');
-          }}
-        >
+        <div className="fixed inset-0 z-[60] flex items-end justify-center bg-black/50 p-0 backdrop-blur-[1px] sm:items-center sm:p-4">
           <form
-            onClick={(e) => e.stopPropagation()}
             onSubmit={(e) => {
               e.preventDefault();
               if (
