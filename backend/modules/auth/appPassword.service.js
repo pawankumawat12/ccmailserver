@@ -45,7 +45,10 @@ function getOwnAddressForUser(user) {
  * Enforces per-app-password hourly send limit to protect VPS IP reputation.
  */
 function checkAppPasswordRateLimit(appPasswordId) {
-  const limit = Math.max(1, Number(env.appPasswordMaxPerHour) || 60);
+  const limit = Number(env.appPasswordMaxPerHour) || 0;
+  if (limit <= 0) {
+    return { allowed: true, limit: 0, remaining: Infinity };
+  }
   const windowMs = 60 * 60 * 1000;
   const key = String(appPasswordId);
   const now = Date.now();

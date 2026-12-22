@@ -39,7 +39,6 @@ export function AppPasswordsModal({ isOpen, onClose, userEmail }) {
     smtpHost: 'mail.closedcircuit.in',
     smtpPort: 587,
     httpSendPath: '/api/mail/v1/send',
-    maxPerHour: 60,
   });
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState('');
@@ -196,7 +195,7 @@ await transporter.sendMail({
         {/* Body */}
         <div className="space-y-4 overflow-y-auto bg-[#f8fafd] p-4 sm:p-6">
           {/* Connection Summary */}
-          <div className="grid grid-cols-1 gap-2 rounded-2xl border border-[#d3e3fd] bg-[#e8f0fe]/60 p-3.5 text-xs sm:grid-cols-3">
+          <div className="grid grid-cols-1 gap-2 rounded-2xl border border-[#d3e3fd] bg-[#e8f0fe]/60 p-3.5 text-xs sm:grid-cols-2">
             <div className="min-w-0">
               <div className="text-[10px] font-semibold uppercase tracking-wide text-[#0b57d0]">
                 SMTP Host
@@ -210,12 +209,6 @@ await transporter.sendMail({
                 SMTP Port (STARTTLS)
               </div>
               <div className="font-mono font-semibold text-[#041e49]">{connection.smtpPort}</div>
-            </div>
-            <div className="min-w-0">
-              <div className="text-[10px] font-semibold uppercase tracking-wide text-[#0b57d0]">
-                Rate Limit
-              </div>
-              <div className="font-semibold text-[#041e49]">{connection.maxPerHour} mails / hr</div>
             </div>
           </div>
 

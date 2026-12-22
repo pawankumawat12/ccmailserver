@@ -44,7 +44,6 @@ async function listAppPasswords(req, res, next) {
         smtpHost,
         smtpPort: env.smtpSubmissionPort,
         httpSendPath: '/api/mail/v1/send',
-        maxPerHour: env.appPasswordMaxPerHour,
       },
     });
   } catch (err) {
