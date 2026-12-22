@@ -48,6 +48,7 @@ export function AppPasswordsModal({ isOpen, onClose, userEmail }) {
   const [label, setLabel] = useState('');
   const [createdSecret, setCreatedSecret] = useState('');
   const [createdLabel, setCreatedLabel] = useState('');
+  const [createdId, setCreatedId] = useState('');
   const [confirmRevokeId, setConfirmRevokeId] = useState('');
   const [copiedKey, setCopiedKey] = useState('');
   const [snippetTab, setSnippetTab] = useState('smtp'); // 'smtp' | 'http'
@@ -74,6 +75,7 @@ export function AppPasswordsModal({ isOpen, onClose, userEmail }) {
     setLabel('');
     setCreatedSecret('');
     setCreatedLabel('');
+    setCreatedId('');
     setConfirmRevokeId('');
     setSnippetTab('smtp');
     loadList();
@@ -102,6 +104,7 @@ export function AppPasswordsModal({ isOpen, onClose, userEmail }) {
       const res = await appPasswordsApi.create(cleanLabel);
       setCreatedSecret(res.secret || '');
       setCreatedLabel(cleanLabel);
+      setCreatedId(res.appPassword?.id ? String(res.appPassword.id) : '');
       setLabel('');
       setNotice(res.message || 'App password created.');
       await loadList();
@@ -119,6 +122,11 @@ export function AppPasswordsModal({ isOpen, onClose, userEmail }) {
     try {
       const res = await appPasswordsApi.revoke(id);
       setConfirmRevokeId('');
+      if (createdId && String(id) === createdId) {
+        setCreatedSecret('');
+        setCreatedLabel('');
+        setCreatedId('');
+      }
       setNotice(res.message || 'App password revoked.');
       await loadList();
     } catch (err) {

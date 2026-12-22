@@ -45,6 +45,13 @@ export async function refreshAccessToken() {
   return session.token;
 }
 
+const NO_RETRY_PATHS = new Set([
+  '/api/auth/login',
+  '/api/auth/refresh',
+  '/api/auth/logout',
+  '/api/auth/change-password',
+]);
+
 async function apiRequest(path, options = {}, allowRetry = true) {
   const headers = {
     'Content-Type': 'application/json',
@@ -61,7 +68,8 @@ async function apiRequest(path, options = {}, allowRetry = true) {
     headers,
   });
 
-  if (res.status === 401 && allowRetry && !path.startsWith('/api/auth/')) {
+  const basePath = path.split('?')[0];
+  if (res.status === 401 && allowRetry && !NO_RETRY_PATHS.has(basePath)) {
     const renewed = await refreshAccessToken();
     if (renewed) {
       return apiRequest(path, options, false);
