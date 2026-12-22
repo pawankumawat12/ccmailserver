@@ -203,6 +203,8 @@ async function sendDirectEmail({
   fromAddress,
   toList,
   ccList = [],
+  bccList = [],
+  envelopeRecipients = null,
   subject,
   text,
   html,
@@ -212,7 +214,13 @@ async function sendDirectEmail({
   const dkimConfig = buildDkimConfig(domainDoc);
   const heloName = getOutboundHeloHost(domainDoc);
 
-  const allRecipients = [...new Set([...toList, ...ccList].map((r) => String(r || '').trim().toLowerCase()).filter(Boolean))];
+  const rawRecipients =
+    Array.isArray(envelopeRecipients) && envelopeRecipients.length > 0
+      ? envelopeRecipients
+      : [...toList, ...ccList, ...bccList];
+  const allRecipients = [
+    ...new Set(rawRecipients.map((r) => String(r || '').trim().toLowerCase()).filter(Boolean)),
+  ];
   const classifications = await Promise.all(allRecipients.map(classifyRecipient));
 
   const missingRecipients = classifications.filter((c) => c.mode === 'missing');

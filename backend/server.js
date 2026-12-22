@@ -8,7 +8,7 @@ const { verifyAccessToken } = require('./utils/tokens');
 const { canManageMailboxes } = require('./utils/authMiddleware');
 const User = require('./modules/auth/auth.model');
 const { syncAdminFromEnv } = require('./scripts/seedAdmin');
-const { startSmtpServer } = require('./modules/smtp/smtp.service');
+const { startSmtpServer, startSmtpSubmissionServer } = require('./modules/smtp/smtp.service');
 
 async function bootstrap() {
   await connectDB();
@@ -65,6 +65,9 @@ async function bootstrap() {
   });
 
   startSmtpServer(io);
+  if (env.smtpSubmissionEnabled) {
+    startSmtpSubmissionServer(io);
+  }
 }
 
 bootstrap().catch((err) => {

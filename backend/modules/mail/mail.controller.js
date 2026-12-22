@@ -7,6 +7,10 @@ const {
   canManageMailboxes,
   getWorkspaceOwnerId,
 } = require('../../utils/authMiddleware');
+const {
+  checkAppPasswordRateLimit,
+  verifyAppPasswordCredentials,
+} = require('../auth/appPassword.service');
 const env = require('../../config/env');
 const { buildSnippet } = require('./mail.helpers');
 const {
@@ -854,11 +858,176 @@ async function checkRecipient(req, res, next) {
   }
 }
 
+function extractAppPasswordCredentials(req) {
+  const headerEmail = String(req.headers['x-app-email'] || '').trim();
+  const headerPass = String(req.headers['x-app-password'] || '').trim();
+  if (headerEmail && headerPass) {
+    return { email: headerEmail, password: headerPass };
+  }
+
+  const authHeader = String(req.headers.authorization || '').trim();
+  if (authHeader.toLowerCase().startsWith('basic ')) {
+    const decoded = Buffer.from(authHeader.slice(6).trim(), 'base64').toString('utf8');
+    const sep = decoded.indexOf(':');
+    if (sep > 0) {
+      return {
+        email: decoded.slice(0, sep).trim(),
+        password: decoded.slice(sep + 1).trim(),
+      };
+    }
+  }
+
+  return null;
+}
+
+/**
+ * External project HTTP Send API authenticated strictly by (email, appPassword).
+ * Supports HTTP Basic Auth or X-App-Email + X-App-Password headers.
+ */
+async function sendEmailWithAppPassword(req, res, next) {
+  let savedNewStoragePaths = [];
+  try {
+    const creds = extractAppPasswordCredentials(req);
+    if (!creds) {
+      return res.status(401).json({
+        message: 'Provide X-App-Email and X-App-Password headers (or HTTP Basic Auth).',
+      });
+    }
+
+    const auth = await verifyAppPasswordCredentials(creds.email, creds.password);
+    if (!auth) {
+      return res.status(401).json({ message: 'Invalid email or app password.' });
+    }
+
+    const rate = checkAppPasswordRateLimit(auth.appPassword._id);
+    if (!rate.allowed) {
+      res.setHeader('Retry-After', String(rate.retryAfterSec));
+      return res.status(429).json({
+        message: `Rate limit exceeded (${rate.limit} emails/hour for this app password).`,
+      });
+    }
+
+    const { to, cc, subject, text, html, inReplyTo, attachments: incomingAttachments = [] } =
+      req.body || {};
+    const toCsv = Array.isArray(to) ? to.join(', ') : to;
+    const ccCsv = Array.isArray(cc) ? cc.join(', ') : cc;
+    const cleanTo = stripHeaderLineBreaks(toCsv);
+    const cleanSubject = stripHeaderLineBreaks(subject);
+    const cleanReplyTo = stripHeaderLineBreaks(inReplyTo);
+
+    if (!cleanTo || !cleanSubject) {
+      return res.status(400).json({ message: 'Recipient (to) and subject are required.' });
+    }
+
+    const { ownerAdminId, senderEmail, senderDomainName, senderName, ownedDomain } =
+      await resolveSenderContext(auth.user, auth.ownAddress);
+
+    const prepared = await prepareEmailAttachments({
+      existingDraft: null,
+      keepAttachmentIds: null,
+      incomingAttachments,
+    });
+    const storedAttachments = prepared.attachments;
+    savedNewStoragePaths = prepared.savedNewStoragePaths;
+
+    const toList = parseAddressCsv(cleanTo);
+    const ccList = parseAddressCsv(ccCsv);
+    const mailHtml =
+      (typeof html === 'string' && html.trim()) ||
+      (text ? `<p>${escapeHtml(text).replace(/\n/g, '<br/>')}</p>` : '');
+    const nodemailerAttachments = await buildNodemailerAttachments(storedAttachments);
+
+    const result = await sendDirectEmail({
+      domainDoc: ownedDomain,
+      fromName: senderName,
+      fromAddress: senderEmail,
+      toList,
+      ccList,
+      subject: cleanSubject,
+      text: String(text || ''),
+      html: mailHtml,
+      inReplyTo: cleanReplyTo,
+      attachments: nodemailerAttachments,
+    });
+
+    if (result.deliveryStatus === 'failed' && result.errorCode === 'RECIPIENT_NOT_FOUND') {
+      await Promise.allSettled(savedNewStoragePaths.map((p) => deleteAttachmentFile(p)));
+      return res.status(404).json({
+        message: result.deliveryError || 'Recipient email address does not exist',
+      });
+    }
+
+    const sentDoc = await Email.create({
+      userId: ownerAdminId,
+      domain: senderDomainName,
+      mailboxAddress: senderEmail,
+      messageId: result.messageId || '',
+      inReplyTo: cleanReplyTo,
+      from: { name: senderName, address: senderEmail },
+      to: toList.map((address) => ({ name: '', address })),
+      cc: ccList.map((address) => ({ name: '', address })),
+      subject: cleanSubject,
+      snippet: buildSnippet(String(text || ''), mailHtml),
+      text: String(text || ''),
+      html: mailHtml,
+      attachments: storedAttachments,
+      folder: 'sent',
+      deliveryStatus: result.deliveryStatus,
+      deliveryError: result.deliveryError,
+      isRead: true,
+      date: new Date(),
+    });
+    savedNewStoragePaths = [];
+
+    if (result.deliveryStatus === 'queued' && result.queuedTargets?.length > 0) {
+      scheduleExternalRetry({
+        emailId: sentDoc._id,
+        domainDoc: ownedDomain,
+        fromName: senderName,
+        fromAddress: senderEmail,
+        toList,
+        ccList,
+        queuedTargets: result.queuedTargets,
+        subject: cleanSubject,
+        text: String(text || ''),
+        html: mailHtml,
+        inReplyTo: cleanReplyTo,
+        attachments: nodemailerAttachments,
+        io: req.app.get('io'),
+      });
+      return res.status(202).json({
+        messageId: result.messageId,
+        deliveryStatus: result.deliveryStatus,
+        emailId: sentDoc._id,
+      });
+    }
+
+    if (result.deliveryStatus === 'failed') {
+      return res.status(502).json({
+        message: result.deliveryError || 'Failed to deliver email',
+        emailId: sentDoc._id,
+      });
+    }
+
+    return res.status(201).json({
+      messageId: result.messageId,
+      deliveryStatus: result.deliveryStatus,
+      emailId: sentDoc._id,
+    });
+  } catch (err) {
+    if (savedNewStoragePaths.length > 0) {
+      await Promise.allSettled(savedNewStoragePaths.map((p) => deleteAttachmentFile(p)));
+    }
+    next(err);
+  }
+}
+
 module.exports = {
   getEmails,
   getEmailById,
   saveDraft,
   sendEmail,
+  sendEmailWithAppPassword,
   updateEmail,
   deleteEmail,
   downloadAttachment,

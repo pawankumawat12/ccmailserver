@@ -16,6 +16,11 @@ const {
   updateHrm,
   deleteHrm,
 } = require('./auth.controller');
+const {
+  listAppPasswords,
+  createAppPassword,
+  revokeAppPassword,
+} = require('./appPassword.controller');
 const { protect, requireAdmin, requireSuperAdmin } = require('../../utils/authMiddleware');
 
 const router = express.Router();
@@ -34,6 +39,10 @@ router.post('/logout', logout);
 router.post('/change-password', authLimiter, protect, changePassword);
 router.get('/me', protect, getMe);
 router.patch('/theme', protect, updateTheme);
+
+router.get('/app-passwords', protect, listAppPasswords);
+router.post('/app-passwords', protect, createAppPassword);
+router.delete('/app-passwords/:id', protect, revokeAppPassword);
 
 router.get('/admins', protect, requireSuperAdmin, listAdmins);
 router.post('/admins', protect, requireSuperAdmin, createAdmin);

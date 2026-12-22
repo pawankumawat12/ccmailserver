@@ -106,6 +106,16 @@ export const authApi = {
   },
 };
 
+export const appPasswordsApi = {
+  list: () => apiRequest('/api/auth/app-passwords'),
+  create: (label) =>
+    apiRequest('/api/auth/app-passwords', {
+      method: 'POST',
+      body: JSON.stringify({ label }),
+    }),
+  revoke: (id) => apiRequest(`/api/auth/app-passwords/${id}`, { method: 'DELETE' }),
+};
+
 export const adminsApi = {
   list: (params = {}) => {
     const qs = new URLSearchParams();

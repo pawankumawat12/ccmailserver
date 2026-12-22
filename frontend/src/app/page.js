@@ -73,6 +73,10 @@ const ThemePickerModal = dynamic(
   () => import('@/components/ThemePickerModal').then((m) => m.ThemePickerModal),
   { ssr: false }
 );
+const AppPasswordsModal = dynamic(
+  () => import('@/components/AppPasswordsModal').then((m) => m.AppPasswordsModal),
+  { ssr: false }
+);
 
 function isAdminRole(role) {
   return role === 'super_admin' || role === 'admin';
@@ -194,6 +198,7 @@ export default function GmailStyleMailPage() {
   const [showDomains, setShowDomains] = useState(false);
   const [showCompose, setShowCompose] = useState(false);
   const [showChangePassword, setShowChangePassword] = useState(false);
+  const [showAppPasswords, setShowAppPasswords] = useState(false);
   const [composeDraft, setComposeDraft] = useState(null);
   const [confirmState, setConfirmState] = useState(null);
   const [confirmLoading, setConfirmLoading] = useState(false);
@@ -1419,6 +1424,15 @@ export default function GmailStyleMailPage() {
                       <Settings2 className="h-3.5 w-3.5" /> Control Panel
                     </button>
                   )}
+                  <button
+                    onClick={() => {
+                      setShowProfileMenu(false);
+                      setShowAppPasswords(true);
+                    }}
+                    className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-full border border-[#dadce0] py-1.5 text-xs font-medium text-[#444746] hover:bg-[#f8fafd]"
+                  >
+                    <KeyRound className="h-3.5 w-3.5 text-[#0b57d0]" /> App Passwords
+                  </button>
                   {!isSuperAdmin && (
                     <button
                       onClick={() => {
@@ -1993,6 +2007,14 @@ export default function GmailStyleMailPage() {
           customImageDataUrl={customThemeImage}
           onSelectTheme={handleSelectTheme}
           onUploadCustomImage={handleUploadCustomTheme}
+        />
+      )}
+
+      {showAppPasswords && (
+        <AppPasswordsModal
+          isOpen={showAppPasswords}
+          onClose={() => setShowAppPasswords(false)}
+          userEmail={ownMailboxAddress}
         />
       )}
       </div>

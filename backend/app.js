@@ -26,6 +26,7 @@ const defaultJsonParser = express.json({ limit: '5mb' });
 app.use((req, res, next) => {
   if (
     (req.path === '/api/mail/send' && req.method === 'POST') ||
+    (req.path === '/api/mail/v1/send' && req.method === 'POST') ||
     (req.path === '/api/mail/drafts' && req.method === 'POST') ||
     (req.path.startsWith('/api/mail/drafts/') && req.method === 'PUT')
   ) {

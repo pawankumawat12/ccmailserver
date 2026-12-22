@@ -108,6 +108,16 @@ const env = Object.freeze({
 
   smtpPort: toNum(process.env.SMTP_PORT, 2525),
   smtpHost: toStr(process.env.SMTP_HOST, '0.0.0.0'),
+  smtpSubmissionEnabled: toBool(process.env.SMTP_SUBMISSION_ENABLED, true),
+  smtpSubmissionPort: toNum(
+    process.env.SMTP_SUBMISSION_PORT,
+    isProduction ? 587 : 2587
+  ),
+  smtpSubmissionHost: toStr(
+    process.env.SMTP_SUBMISSION_HOST,
+    toStr(process.env.SMTP_HOST, '0.0.0.0')
+  ),
+  appPasswordMaxPerHour: toNum(process.env.APP_PASSWORD_MAX_PER_HOUR, 60),
   smtpMaxBytes: toNum(process.env.SMTP_MAX_BYTES, 25 * 1024 * 1024),
   attachmentsDir: toStr(
     process.env.ATTACHMENTS_DIR,

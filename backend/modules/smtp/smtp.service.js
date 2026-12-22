@@ -5,7 +5,15 @@ const Domain = require('../domains/domain.model');
 const Mailbox = require('../domains/mailbox.model');
 const Email = require('../mail/email.model');
 const { parseRawEmail } = require('../mail/mail.helpers');
-const { deleteEmailAttachmentFiles } = require('../mail/attachment.storage');
+const {
+  deleteEmailAttachmentFiles,
+  buildNodemailerAttachments,
+} = require('../mail/attachment.storage');
+const { sendDirectEmail, scheduleExternalRetry } = require('./outbound.service');
+const {
+  checkAppPasswordRateLimit,
+  verifyAppPasswordCredentials,
+} = require('../auth/appPassword.service');
 const { getWorkspaceOwnerId } = require('../../utils/authMiddleware');
 const env = require('../../config/env');
 
@@ -350,4 +358,265 @@ function startSmtpServer(io) {
   return server;
 }
 
-module.exports = { startSmtpServer };
+/**
+ * Starts the authenticated SMTP Submission server (Port 587) for external projects using App Passwords.
+ */
+function startSmtpSubmissionServer(io) {
+  const port = env.smtpSubmissionPort;
+  const host = env.smtpSubmissionHost;
+  const tlsOptions = loadTlsOptions();
+
+  if (env.isProduction && !tlsOptions) {
+    console.warn(
+      '[SMTP-587] WARNING: TLS cert/key not configured. Configure SMTP_TLS_CERT_PATH & SMTP_TLS_KEY_PATH to enforce STARTTLS on submission port.'
+    );
+  }
+
+  const server = new SMTPServer({
+    authOptional: false,
+    authMethods: ['PLAIN', 'LOGIN'],
+    ...(tlsOptions
+      ? { ...tlsOptions, allowInsecureAuth: false }
+      : { disabledCommands: ['STARTTLS'], allowInsecureAuth: !env.isProduction }),
+    size: MAX_SMTP_BYTES,
+    onConnect(session, callback) {
+      console.log(`[SMTP-587] onConnect ${session.remoteAddress} (session: ${session.id})`);
+      return callback();
+    },
+    async onAuth(auth, session, callback) {
+      try {
+        const verified = await verifyAppPasswordCredentials(auth.username, auth.password);
+        if (!verified) {
+          const err = new Error('Invalid email or app password');
+          err.responseCode = 535;
+          return callback(err);
+        }
+        return callback(null, { user: verified });
+      } catch (err) {
+        console.error('[SMTP-587] onAuth error:', err.message);
+        const authErr = new Error('Authentication service unavailable');
+        authErr.responseCode = 454;
+        return callback(authErr);
+      }
+    },
+    onMailFrom(address, session, callback) {
+      const sender = String(address?.address || '').trim().toLowerCase();
+      const allowedSender = session.user?.ownAddress || '';
+      if (!allowedSender || sender !== allowedSender) {
+        const err = new Error(`Sender address must match authenticated account (${allowedSender})`);
+        err.responseCode = 553;
+        return callback(err);
+      }
+      return callback();
+    },
+    onRcptTo(address, session, callback) {
+      const rcpt = String(address?.address || '').trim().toLowerCase();
+      if (!rcpt || !rcpt.includes('@') || rcpt.length > 254) {
+        const err = new Error('Invalid recipient address');
+        err.responseCode = 550;
+        return callback(err);
+      }
+      if ((session.envelope?.rcptTo?.length || 0) >= MAX_RECIPIENTS) {
+        const err = new Error('Too many recipients');
+        err.responseCode = 452;
+        return callback(err);
+      }
+      return callback();
+    },
+    onData(stream, session, callback) {
+      const chunks = [];
+      let totalBytes = 0;
+      let settled = false;
+
+      const finish = (err) => {
+        if (settled) return;
+        settled = true;
+        callback(err);
+      };
+
+      stream.on('error', (err) => finish(err));
+      stream.on('data', (chunk) => {
+        totalBytes += chunk.length;
+        if (totalBytes <= MAX_SMTP_BYTES) {
+          chunks.push(chunk);
+        }
+      });
+
+      stream.on('end', async () => {
+        if (settled) return;
+        if (stream.sizeExceeded || totalBytes > MAX_SMTP_BYTES) {
+          const err = new Error('Message size exceeds maximum allowed limit');
+          err.responseCode = 552;
+          return finish(err);
+        }
+
+        const authCtx = session.user;
+        if (!authCtx?.ownAddress || !authCtx?.appPassword?._id) {
+          const err = new Error('Authentication required');
+          err.responseCode = 530;
+          return finish(err);
+        }
+
+        const rate = checkAppPasswordRateLimit(authCtx.appPassword._id);
+        if (!rate.allowed) {
+          const err = new Error(`Rate limit exceeded (${rate.limit} emails/hour)`);
+          err.responseCode = 450;
+          return finish(err);
+        }
+
+        let parsed = null;
+        let savedToDb = false;
+        try {
+          const rawBuffer = Buffer.concat(chunks);
+          parsed = await parseRawEmail(rawBuffer);
+
+          const envelopeRecipients = (session.envelope?.rcptTo || [])
+            .map((r) => String(r.address || '').trim().toLowerCase())
+            .filter(Boolean);
+          const envelopeSet = new Set(envelopeRecipients);
+          const toAddresses = parsed.to
+            .map((t) => t.address)
+            .filter((addr) => addr && envelopeSet.has(addr));
+          const ccAddresses = parsed.cc
+            .map((c) => c.address)
+            .filter((addr) => addr && envelopeSet.has(addr));
+
+          const toList = toAddresses.length ? toAddresses : [];
+          const ccList = ccAddresses;
+          const visibleSet = new Set([...toList, ...ccList]);
+          const bccList = envelopeRecipients.filter((addr) => !visibleSet.has(addr));
+          const displayTo = parsed.to.map((t) => t.address).filter(Boolean);
+          const displayCc = parsed.cc.map((c) => c.address).filter(Boolean);
+
+          const senderEmail = authCtx.ownAddress;
+          const ownerAdminId = authCtx.ownerAdminId;
+          const matchedMailbox = await Mailbox.findOne({
+            userId: ownerAdminId,
+            address: senderEmail,
+            isActive: true,
+          });
+          const senderDomainName = senderEmail.split('@')[1] || env.primaryDomain;
+          const ownedDomain = matchedMailbox
+            ? await Domain.findOne({ _id: matchedMailbox.domainId, userId: ownerAdminId })
+            : await Domain.findOne({ domain: senderDomainName, userId: ownerAdminId });
+          const senderName =
+            parsed.from?.name ||
+            matchedMailbox?.displayName ||
+            authCtx.user?.name ||
+            senderEmail.split('@')[0];
+
+          const nodemailerAttachments = await buildNodemailerAttachments(parsed.attachments || []);
+          const mailHtml =
+            parsed.html ||
+            (parsed.text
+              ? `<p>${String(parsed.text)
+                  .replace(/&/g, '&amp;')
+                  .replace(/</g, '&lt;')
+                  .replace(/>/g, '&gt;')
+                  .replace(/\n/g, '<br/>')}</p>`
+              : '');
+
+          const result = await sendDirectEmail({
+            domainDoc: ownedDomain,
+            fromName: senderName,
+            fromAddress: senderEmail,
+            toList: displayTo.length ? displayTo : envelopeRecipients,
+            ccList: displayCc,
+            bccList,
+            envelopeRecipients,
+            subject: parsed.subject || '(No Subject)',
+            text: parsed.text || '',
+            html: mailHtml,
+            inReplyTo: parsed.inReplyTo || '',
+            attachments: nodemailerAttachments,
+          });
+
+          if (result.deliveryStatus === 'failed' && result.errorCode === 'RECIPIENT_NOT_FOUND') {
+            await deleteEmailAttachmentFiles([parsed]);
+            const err = new Error(result.deliveryError || 'Recipient does not exist');
+            err.responseCode = 550;
+            return finish(err);
+          }
+
+          const sentDoc = await Email.create({
+            userId: ownerAdminId,
+            domain: ownedDomain?.domain || senderDomainName,
+            mailboxAddress: senderEmail,
+            messageId: result.messageId || parsed.messageId || '',
+            inReplyTo: parsed.inReplyTo || '',
+            from: { name: senderName, address: senderEmail },
+            to: (displayTo.length ? displayTo : envelopeRecipients).map((address) => ({
+              name: '',
+              address,
+            })),
+            cc: displayCc.map((address) => ({ name: '', address })),
+            subject: parsed.subject || '(No Subject)',
+            snippet: parsed.snippet || '',
+            text: parsed.text || '',
+            html: mailHtml,
+            attachments: parsed.attachments || [],
+            folder: 'sent',
+            deliveryStatus: result.deliveryStatus,
+            deliveryError: result.deliveryError,
+            isRead: true,
+            date: new Date(),
+          });
+          savedToDb = true;
+
+          if (result.deliveryStatus === 'queued' && result.queuedTargets?.length > 0) {
+            scheduleExternalRetry({
+              emailId: sentDoc._id,
+              domainDoc: ownedDomain,
+              fromName: senderName,
+              fromAddress: senderEmail,
+              toList: displayTo.length ? displayTo : envelopeRecipients,
+              ccList: displayCc,
+              queuedTargets: result.queuedTargets,
+              subject: parsed.subject || '(No Subject)',
+              text: parsed.text || '',
+              html: mailHtml,
+              inReplyTo: parsed.inReplyTo || '',
+              attachments: nodemailerAttachments,
+              io,
+            });
+          }
+
+          if (result.deliveryStatus === 'failed') {
+            const err = new Error(result.deliveryError || 'Failed to deliver email');
+            err.responseCode = 550;
+            return finish(err);
+          }
+
+          console.log(
+            `[SMTP-587] Submitted email from ${senderEmail} (${authCtx.appPassword.label}) | Status: ${result.deliveryStatus}`
+          );
+          return finish();
+        } catch (err) {
+          if (parsed && !savedToDb) {
+            await deleteEmailAttachmentFiles([parsed]);
+          }
+          console.error('[SMTP-587] Failed to relay submitted email:', err.message);
+          const smtpErr = new Error(err.message || 'Temporary submission failure');
+          smtpErr.responseCode = err.responseCode || 451;
+          return finish(smtpErr);
+        }
+      });
+    },
+  });
+
+  server.on('error', (err) => {
+    console.error('[SMTP-587] Submission server error:', err.message);
+  });
+
+  server.listen(port, host, () => {
+    console.log(
+      `[SMTP-587] Authenticated Submission Server listening on ${host}:${port} (STARTTLS: ${
+        tlsOptions ? 'enabled' : 'disabled'
+      })`
+    );
+  });
+
+  return server;
+}
+
+module.exports = { startSmtpServer, startSmtpSubmissionServer };
