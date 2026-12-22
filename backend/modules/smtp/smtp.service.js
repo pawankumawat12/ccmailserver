@@ -5,6 +5,7 @@ const Domain = require('../domains/domain.model');
 const Mailbox = require('../domains/mailbox.model');
 const Email = require('../mail/email.model');
 const { parseRawEmail } = require('../mail/mail.helpers');
+const { deleteEmailAttachmentFiles } = require('../mail/attachment.storage');
 const { getWorkspaceOwnerId } = require('../../utils/authMiddleware');
 const env = require('../../config/env');
 
@@ -240,9 +241,11 @@ function startSmtpServer(io) {
           return finish(err);
         }
 
+        let parsed = null;
+        let savedAny = false;
         try {
           const rawBuffer = Buffer.concat(chunks);
-          const parsed = await parseRawEmail(rawBuffer);
+          parsed = await parseRawEmail(rawBuffer);
 
           const envelopeRecipients = (session.envelope?.rcptTo || [])
             .map((r) => String(r.address || '').trim().toLowerCase())
@@ -266,6 +269,7 @@ function startSmtpServer(io) {
 
           const targets = await resolveTargetsForRecipients(allRecipients);
           if (targets.length === 0) {
+            await deleteEmailAttachmentFiles([parsed]);
             console.warn('[SMTP] Mail received but no matching mailbox/domain user exists.');
             return finish();
           }
@@ -290,6 +294,7 @@ function startSmtpServer(io) {
               isRead: false,
               date: parsed.date,
             });
+            savedAny = true;
 
             if (io) {
               const payload = {
@@ -320,6 +325,9 @@ function startSmtpServer(io) {
           }
           finish();
         } catch (err) {
+          if (parsed && !savedAny) {
+            await deleteEmailAttachmentFiles([parsed]);
+          }
           console.error('[SMTP] Failed to process incoming email:', err);
           finish(err);
         }

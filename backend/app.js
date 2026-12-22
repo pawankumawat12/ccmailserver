@@ -20,9 +20,19 @@ app.use(
     credentials: true,
   })
 );
-app.use(cookieParser());  
+app.use(cookieParser());
 app.use(morgan('dev'));
-app.use(express.json({ limit: '5mb' }));
+const defaultJsonParser = express.json({ limit: '5mb' });
+app.use((req, res, next) => {
+  if (
+    (req.path === '/api/mail/send' && req.method === 'POST') ||
+    (req.path === '/api/mail/drafts' && req.method === 'POST') ||
+    (req.path.startsWith('/api/mail/drafts/') && req.method === 'PUT')
+  ) {
+    return next();
+  }
+  return defaultJsonParser(req, res, next);
+});
 
 const apiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
@@ -53,6 +63,16 @@ app.use((req, res) => {
 
 app.use((err, req, res, next) => {
   console.error('[API Error]', err);
+  if (err?.type === 'entity.too.large') {
+    return res.status(413).json({
+      message: 'Attachment payload is too large (max 20 MB total per email).',
+    });
+  }
+  if (err?.type === 'entity.parse.failed') {
+    return res.status(400).json({
+      message: 'Invalid request payload format.',
+    });
+  }
   res.status(err.status || 500).json({
     message: err.message || 'Internal server error',
   });

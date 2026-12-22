@@ -108,7 +108,14 @@ const env = Object.freeze({
 
   smtpPort: toNum(process.env.SMTP_PORT, 2525),
   smtpHost: toStr(process.env.SMTP_HOST, '0.0.0.0'),
-  smtpMaxBytes: toNum(process.env.SMTP_MAX_BYTES, 10 * 1024 * 1024),
+  smtpMaxBytes: toNum(process.env.SMTP_MAX_BYTES, 25 * 1024 * 1024),
+  attachmentsDir: toStr(
+    process.env.ATTACHMENTS_DIR,
+    path.resolve(__dirname, '../uploads/attachments')
+  ),
+  maxAttachmentFileBytes: toNum(process.env.MAX_ATTACHMENT_FILE_BYTES, 10 * 1024 * 1024),
+  maxAttachmentTotalBytes: toNum(process.env.MAX_ATTACHMENT_TOTAL_BYTES, 20 * 1024 * 1024),
+  maxAttachmentsPerEmail: toNum(process.env.MAX_ATTACHMENTS_PER_EMAIL, 10),
   allowExternalSmtp: toBool(process.env.ALLOW_EXTERNAL_SMTP, false),
   smtpSharedMxHost: toStr(process.env.SMTP_SHARED_MX_HOST).toLowerCase(),
   smtpHeloHost: toStr(process.env.SMTP_HELO_HOST).toLowerCase(),

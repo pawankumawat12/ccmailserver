@@ -7,7 +7,18 @@ const {
   canManageMailboxes,
   getWorkspaceOwnerId,
 } = require('../../utils/authMiddleware');
+const env = require('../../config/env');
 const { buildSnippet } = require('./mail.helpers');
+const {
+  formatBytes,
+  INLINE_IMAGE_TYPES,
+  saveAttachmentBuffer,
+  readAttachmentBuffer,
+  deleteAttachmentFile,
+  deleteEmailAttachmentFiles,
+  parseBase64AttachmentInput,
+  buildNodemailerAttachments,
+} = require('./attachment.storage');
 const {
   sendDirectEmail,
   classifyRecipient,
@@ -58,6 +69,99 @@ async function buildEmailScope(user, extra = {}) {
     userId: ownerAdminId,
     mailboxAddress: ownAddress,
     ...extra,
+  };
+}
+
+function sanitizeEmailAttachmentsForClient(emailObj) {
+  if (!emailObj) return emailObj;
+  const plain = typeof emailObj.toObject === 'function' ? emailObj.toObject() : { ...emailObj };
+  if (Array.isArray(plain.attachments)) {
+    plain.attachments = plain.attachments.map((att) => ({
+      _id: att._id,
+      filename: att.filename,
+      contentType: att.contentType,
+      size: att.size,
+      cid: att.cid || '',
+      isInline: Boolean(att.isInline),
+    }));
+  }
+  return plain;
+}
+
+/**
+ * Validates and persists new base64 attachments from the request while preserving kept draft attachments.
+ */
+async function prepareEmailAttachments({
+  existingDraft = null,
+  keepAttachmentIds = null,
+  incomingAttachments = [],
+}) {
+  const existingList = Array.isArray(existingDraft?.attachments) ? existingDraft.attachments : [];
+  const keepSet =
+    Array.isArray(keepAttachmentIds)
+      ? new Set(keepAttachmentIds.map((id) => String(id || '').trim()).filter(Boolean))
+      : null;
+
+  const keptAttachments = [];
+  const removedStoragePaths = [];
+
+  for (const att of existingList) {
+    if (!keepSet || keepSet.has(String(att._id))) {
+      keptAttachments.push(typeof att.toObject === 'function' ? att.toObject() : { ...att });
+    } else if (att.storagePath) {
+      removedStoragePaths.push(att.storagePath);
+    }
+  }
+
+  const rawNewList = Array.isArray(incomingAttachments) ? incomingAttachments : [];
+  if (keptAttachments.length + rawNewList.length > env.maxAttachmentsPerEmail) {
+    const err = new Error(
+      `Maximum ${env.maxAttachmentsPerEmail} attachments allowed per email.`
+    );
+    err.status = 400;
+    throw err;
+  }
+
+  let runningTotalBytes = keptAttachments.reduce((sum, a) => sum + (Number(a.size) || 0), 0);
+  const parsedNew = [];
+
+  // Validate all incoming files BEFORE writing any file to disk
+  for (const rawItem of rawNewList) {
+    const parsed = parseBase64AttachmentInput(rawItem);
+    runningTotalBytes += parsed.buffer.length;
+    if (runningTotalBytes > env.maxAttachmentTotalBytes) {
+      const err = new Error(
+        `Total attachment size exceeds the ${formatBytes(env.maxAttachmentTotalBytes)} limit.`
+      );
+      err.status = 413;
+      throw err;
+    }
+    parsedNew.push(parsed);
+  }
+
+  const savedNew = [];
+  try {
+    for (const parsed of parsedNew) {
+      const saved = await saveAttachmentBuffer({
+        buffer: parsed.buffer,
+        filename: parsed.filename,
+        contentType: parsed.contentType,
+        cid: parsed.cid,
+        isInline: parsed.isInline,
+        strictValidation: true,
+      });
+      savedNew.push(saved);
+    }
+  } catch (err) {
+    // Roll back any files saved earlier in this request
+    await Promise.allSettled(savedNew.map((a) => deleteAttachmentFile(a.storagePath)));
+    throw err;
+  }
+
+  return {
+    attachments: [...keptAttachments, ...savedNew],
+    savedNewStoragePaths: savedNew.map((a) => a.storagePath).filter(Boolean),
+    removedStoragePaths,
   };
 }
 
@@ -115,7 +219,7 @@ async function getEmails(req, res, next) {
       mailboxBuckets,
     ] = await Promise.all([
       Email.find(filter)
-        .select('-html -text -attachments.contentBase64')
+        .select('-html -text -attachments.contentBase64 -attachments.storagePath')
         .sort({ date: -1, createdAt: -1 })
         .skip(skip)
         .limit(limitNum)
@@ -154,7 +258,8 @@ async function getEmails(req, res, next) {
 
     const normalized = emails.map((item) => ({
       ...item,
-      hasAttachments: Array.isArray(item.attachments) && item.attachments.length > 0,
+      hasAttachments:
+        Array.isArray(item.attachments) && item.attachments.some((a) => !a?.isInline),
     }));
 
     return res.json({
@@ -195,7 +300,7 @@ async function getEmailById(req, res, next) {
       await email.save();
     }
 
-    return res.json({ email });
+    return res.json({ email: sanitizeEmailAttachmentsForClient(email) });
   } catch (err) {
     next(err);
   }
@@ -284,7 +389,10 @@ async function saveDraft(req, res, next) {
       cc = '',
       subject = '',
       text = '',
+      html = '',
       inReplyTo = '',
+      attachments: incomingAttachments = [],
+      keepAttachmentIds = null,
     } = req.body || {};
     const targetDraftId = req.params.id || bodyDraftId || '';
 
@@ -293,13 +401,44 @@ async function saveDraft(req, res, next) {
     const cleanSubject = stripHeaderLineBreaks(subject);
     const cleanReplyTo = stripHeaderLineBreaks(inReplyTo);
     const bodyText = String(text || '');
+    const bodyHtml = typeof html === 'string' ? html : '';
 
-    if (toList.length === 0 && ccList.length === 0 && !cleanSubject && !bodyText.trim()) {
+    let existingDraft = null;
+    if (targetDraftId && mongoose.isValidObjectId(targetDraftId)) {
+      const scope = await buildEmailScope(req.user, {
+        _id: targetDraftId,
+        folder: 'drafts',
+      });
+      existingDraft = await Email.findOne(scope);
+    }
+
+    const hasIncomingFiles = Array.isArray(incomingAttachments) && incomingAttachments.length > 0;
+    const hasKeptFiles =
+      Array.isArray(keepAttachmentIds)
+        ? keepAttachmentIds.length > 0
+        : Boolean(existingDraft?.attachments?.length);
+
+    if (
+      toList.length === 0 &&
+      ccList.length === 0 &&
+      !cleanSubject &&
+      !bodyText.trim() &&
+      !bodyHtml.trim() &&
+      !hasIncomingFiles &&
+      !hasKeptFiles
+    ) {
       return res.status(400).json({ message: 'Draft cannot be completely empty' });
     }
 
     const { ownerAdminId, senderEmail, senderDomainName, senderName } =
       await resolveSenderContext(req.user, fromAddress);
+
+    const { attachments, savedNewStoragePaths, removedStoragePaths } =
+      await prepareEmailAttachments({
+        existingDraft,
+        keepAttachmentIds,
+        incomingAttachments,
+      });
 
     const payload = {
       userId: ownerAdminId,
@@ -310,9 +449,10 @@ async function saveDraft(req, res, next) {
       to: toList.map((address) => ({ name: '', address })),
       cc: ccList.map((address) => ({ name: '', address })),
       subject: cleanSubject,
-      snippet: buildSnippet(bodyText, ''),
+      snippet: buildSnippet(bodyText, bodyHtml),
       text: bodyText,
-      html: '',
+      html: bodyHtml,
+      attachments,
       folder: 'drafts',
       deliveryStatus: 'draft',
       deliveryError: '',
@@ -321,27 +461,46 @@ async function saveDraft(req, res, next) {
     };
 
     let draftDoc = null;
-    if (targetDraftId && mongoose.isValidObjectId(targetDraftId)) {
-      const scope = await buildEmailScope(req.user, {
-        _id: targetDraftId,
-        folder: 'drafts',
-      });
-      draftDoc = await Email.findOneAndUpdate(scope, { $set: payload }, { new: true });
+    try {
+      if (existingDraft) {
+        draftDoc = await Email.findOneAndUpdate(
+          { _id: existingDraft._id },
+          { $set: payload },
+          { new: true }
+        );
+      } else {
+        draftDoc = await Email.create(payload);
+      }
+    } catch (dbErr) {
+      await Promise.allSettled(savedNewStoragePaths.map((p) => deleteAttachmentFile(p)));
+      throw dbErr;
     }
 
-    if (!draftDoc) {
-      draftDoc = await Email.create(payload);
+    if (removedStoragePaths.length > 0) {
+      await Promise.allSettled(removedStoragePaths.map((p) => deleteAttachmentFile(p)));
     }
 
-    return res.status(200).json({ draft: draftDoc });
+    return res.status(200).json({ draft: sanitizeEmailAttachmentsForClient(draftDoc) });
   } catch (err) {
     next(err);
   }
 }
 
 async function sendEmail(req, res, next) {
+  let savedNewStoragePaths = [];
   try {
-    const { draftId, fromAddress, to, cc, subject, text, html, inReplyTo } = req.body || {};
+    const {
+      draftId,
+      fromAddress,
+      to,
+      cc,
+      subject,
+      text,
+      html,
+      inReplyTo,
+      attachments: incomingAttachments = [],
+      keepAttachmentIds = null,
+    } = req.body || {};
     const cleanTo = stripHeaderLineBreaks(to);
     const cleanSubject = stripHeaderLineBreaks(subject);
     const cleanReplyTo = stripHeaderLineBreaks(inReplyTo);
@@ -353,10 +512,29 @@ async function sendEmail(req, res, next) {
     const { ownerAdminId, senderEmail, senderDomainName, senderName, ownedDomain } =
       await resolveSenderContext(req.user, fromAddress);
 
+    let existingDraft = null;
+    if (draftId && mongoose.isValidObjectId(draftId)) {
+      const draftScope = await buildEmailScope(req.user, {
+        _id: draftId,
+        folder: 'drafts',
+      });
+      existingDraft = await Email.findOne(draftScope);
+    }
+
+    const prepared = await prepareEmailAttachments({
+      existingDraft,
+      keepAttachmentIds,
+      incomingAttachments,
+    });
+    const storedAttachments = prepared.attachments;
+    savedNewStoragePaths = prepared.savedNewStoragePaths;
+    const removedDraftPaths = prepared.removedStoragePaths;
+
     const toList = parseAddressCsv(cleanTo);
     const ccList = parseAddressCsv(cc);
 
     const mailHtml = html || (text ? `<p>${escapeHtml(text).replace(/\n/g, '<br/>')}</p>` : '');
+    const nodemailerAttachments = await buildNodemailerAttachments(storedAttachments);
 
     const result = await sendDirectEmail({
       domainDoc: ownedDomain,
@@ -368,9 +546,11 @@ async function sendEmail(req, res, next) {
       text: text || '',
       html: mailHtml,
       inReplyTo: cleanReplyTo,
+      attachments: nodemailerAttachments,
     });
 
     if (result.deliveryStatus === 'failed' && result.errorCode === 'RECIPIENT_NOT_FOUND') {
+      await Promise.allSettled(savedNewStoragePaths.map((p) => deleteAttachmentFile(p)));
       return res.status(404).json({
         message: result.deliveryError || 'Recipient email address does not exist',
       });
@@ -389,17 +569,22 @@ async function sendEmail(req, res, next) {
       snippet: buildSnippet(text || '', mailHtml),
       text: text || '',
       html: mailHtml,
+      attachments: storedAttachments,
       folder: 'sent',
       deliveryStatus: result.deliveryStatus,
       deliveryError: result.deliveryError,
       isRead: true,
       date: new Date(),
     });
+    // Ownership of newly persisted files now belongs to sentDoc
+    savedNewStoragePaths = [];
 
-    if (result.deliveryStatus !== 'failed' && draftId && mongoose.isValidObjectId(draftId)) {
-      await Email.deleteOne(
-        await buildEmailScope(req.user, { _id: draftId, folder: 'drafts' })
-      );
+    if (removedDraftPaths.length > 0) {
+      await Promise.allSettled(removedDraftPaths.map((p) => deleteAttachmentFile(p)));
+    }
+
+    if (result.deliveryStatus !== 'failed' && existingDraft) {
+      await Email.deleteOne({ _id: existingDraft._id });
     }
 
     if (result.deliveryStatus === 'queued' && result.queuedTargets?.length > 0) {
@@ -415,10 +600,11 @@ async function sendEmail(req, res, next) {
         text: text || '',
         html: mailHtml,
         inReplyTo: cleanReplyTo,
+        attachments: nodemailerAttachments,
         io: req.app.get('io'),
       });
       return res.status(202).json({
-        email: sentDoc,
+        email: sanitizeEmailAttachmentsForClient(sentDoc),
         messageId: result.messageId,
         deliveryStatus: result.deliveryStatus,
       });
@@ -427,16 +613,19 @@ async function sendEmail(req, res, next) {
     if (result.deliveryStatus === 'failed') {
       return res.status(502).json({
         message: result.deliveryError || 'Failed to deliver to external mail server',
-        email: sentDoc,
+        email: sanitizeEmailAttachmentsForClient(sentDoc),
       });
     }
 
     return res.status(201).json({
-      email: sentDoc,
+      email: sanitizeEmailAttachmentsForClient(sentDoc),
       messageId: result.messageId,
       deliveryStatus: result.deliveryStatus,
     });
   } catch (err) {
+    if (savedNewStoragePaths.length > 0) {
+      await Promise.allSettled(savedNewStoragePaths.map((p) => deleteAttachmentFile(p)));
+    }
     next(err);
   }
 }
@@ -462,7 +651,7 @@ async function updateEmail(req, res, next) {
       return res.status(404).json({ message: 'Email not found' });
     }
 
-    return res.json({ email });
+    return res.json({ email: sanitizeEmailAttachmentsForClient(email) });
   } catch (err) {
     next(err);
   }
@@ -480,6 +669,8 @@ async function deleteEmail(req, res, next) {
     if (!deleted) {
       return res.status(404).json({ message: 'Email not found' });
     }
+
+    await deleteEmailAttachmentFiles([deleted]);
 
     return res.json({ message: 'Email permanently deleted' });
   } catch (err) {
@@ -500,19 +691,32 @@ async function downloadAttachment(req, res, next) {
     if (!email) return res.status(404).json({ message: 'Email not found' });
 
     const attachment = email.attachments.id(req.params.attachmentId);
-    if (!attachment || !attachment.contentBase64) {
+    if (!attachment) {
       return res.status(404).json({ message: 'Attachment not available' });
     }
 
+    const buffer = await readAttachmentBuffer(attachment);
+    if (!buffer) {
+      return res.status(404).json({ message: 'Attachment file missing from storage' });
+    }
+
     const safeFilename = sanitizeDownloadFilename(attachment.filename);
-    const buffer = Buffer.from(attachment.contentBase64, 'base64');
+    const wantsInline = req.query.inline === '1' || req.query.inline === 'true';
+    const rawMime = String(attachment.contentType || '').toLowerCase().split(';')[0].trim();
+    const allowInline = wantsInline && INLINE_IMAGE_TYPES.has(rawMime);
 
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Content-Type', 'application/octet-stream');
-    res.setHeader(
-      'Content-Disposition',
-      `attachment; filename="${safeFilename}"; filename*=UTF-8''${encodeURIComponent(safeFilename)}`
-    );
+    if (allowInline) {
+      res.setHeader('Content-Type', rawMime);
+      res.setHeader('Content-Disposition', `inline; filename="${safeFilename}"`);
+      res.setHeader('Cache-Control', 'private, max-age=300');
+    } else {
+      res.setHeader('Content-Type', 'application/octet-stream');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="${safeFilename}"; filename*=UTF-8''${encodeURIComponent(safeFilename)}`
+      );
+    }
     return res.send(buffer);
   } catch (err) {
     next(err);

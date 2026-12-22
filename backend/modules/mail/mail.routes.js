@@ -13,14 +13,15 @@ const {
 const { protect } = require('../../utils/authMiddleware');
 
 const router = express.Router();
+const largeMailJson = express.json({ limit: '32mb' });
 
 router.use(protect);
 router.get('/', getEmails);
 router.get('/recipients/suggest', suggestRecipients);
 router.get('/recipients/check', checkRecipient);
-router.post('/drafts', saveDraft);
-router.put('/drafts/:id', saveDraft);
-router.post('/send', sendEmail);
+router.post('/drafts', largeMailJson, saveDraft);
+router.put('/drafts/:id', largeMailJson, saveDraft);
+router.post('/send', largeMailJson, sendEmail);
 router.get('/:id', getEmailById);
 router.get('/:id/attachments/:attachmentId', downloadAttachment);
 router.patch('/:id', updateEmail);

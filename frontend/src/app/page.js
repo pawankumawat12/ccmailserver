@@ -46,6 +46,7 @@ import {
   refreshAccessToken,
   refreshSession,
   downloadAttachmentFile,
+  fetchAttachmentDataUrl,
 } from '@/lib/api';
 import { DomainBadge, DeliveryBadge } from '@/components/StatusBadge';
 import { SenderAvatar } from '@/components/SenderAvatar';
@@ -101,15 +102,34 @@ function formatShortDate(value) {
     : d.toLocaleDateString([], { month: 'short', day: 'numeric' });
 }
 
-function buildSafeEmailSrcDoc(rawHtml) {
-  const clean = domPurifyCache
+function formatAttachmentSize(bytes = 0) {
+  const num = Number(bytes) || 0;
+  if (num < 1024) return `${num} B`;
+  if (num < 1024 * 1024) return `${Math.max(1, Math.round(num / 1024))} KB`;
+  return `${(num / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function buildSafeEmailSrcDoc(rawHtml, inlineCidMap = {}) {
+  let clean = domPurifyCache
     ? domPurifyCache.sanitize(rawHtml || '', {
         USE_PROFILES: { html: true },
         FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'form', 'input', 'button', 'base'],
         FORBID_ATTR: ['onerror', 'onload', 'onclick', 'onmouseover', 'onfocus'],
+        ALLOWED_URI_REGEXP:
+          /^(?:(?:(?:f|ht)tps?|mailto|tel|callto|sms|cid):|data:image\/|[^a-z]|[a-z+.-]+(?:[^a-z+.-:]|$))/i,
       })
     : '';
-  return `<!DOCTYPE html><html><head><meta charset="utf-8" /><base target="_blank" /><style>html,body{font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.55;color:#202124;margin:0;padding:16px 0;background:#ffffff;overflow-x:hidden;overflow-wrap:anywhere;word-break:break-word;}*{max-width:100%;box-sizing:border-box;}pre,code{white-space:pre-wrap;overflow-wrap:anywhere;}img{max-width:100%;height:auto;border-radius:8px;}a{color:#0b57d0;}</style></head><body>${clean}</body></html>`;
+  if (clean && inlineCidMap && typeof inlineCidMap === 'object') {
+    for (const [cid, dataUrl] of Object.entries(inlineCidMap)) {
+      if (!cid || !dataUrl || !dataUrl.startsWith('data:image/')) continue;
+      const escaped = cid.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      clean = clean.replace(
+        new RegExp(`src=["']cid:${escaped}["']`, 'gi'),
+        `src="${dataUrl}"`
+      );
+    }
+  }
+  return `<!DOCTYPE html><html><head><meta charset="utf-8" /><base target="_blank" /><style>html,body{font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.55;color:#202124;margin:0;padding:16px 0;background:#ffffff;overflow-x:hidden;overflow-wrap:anywhere;word-break:break-word;}*{max-width:100%;box-sizing:border-box;}pre,code{white-space:pre-wrap;overflow-wrap:anywhere;}img{max-width:100%;height:auto;border-radius:8px;}a{color:#0b57d0;}blockquote{border-left:2px solid #dadce0;margin:8px 0;padding-left:12px;color:#5f6368;}</style></head><body>${clean}</body></html>`;
 }
 
 function useDebouncedValue(value, delayMs = 350) {
@@ -166,6 +186,7 @@ export default function GmailStyleMailPage() {
   const [customThemeImage, setCustomThemeImage] = useState('');
 
   const [readerViewMode, setReaderViewMode] = useState('html');
+  const [inlineCidMap, setInlineCidMap] = useState({});
   const [replyOpen, setReplyOpen] = useState(false);
   const [quickReplyText, setQuickReplyText] = useState('');
   const [sendingQuickReply, setSendingQuickReply] = useState(false);
@@ -452,16 +473,41 @@ export default function GmailStyleMailPage() {
             cc: (draft.cc || []).map((c) => c.address).filter(Boolean).join(', '),
             subject: draft.subject || '',
             text: draft.text || '',
+            html: draft.html || '',
+            attachments: Array.isArray(draft.attachments) ? draft.attachments : [],
             inReplyTo: draft.inReplyTo || '',
           });
           setShowCompose(true);
           return;
         }
         const [res] = await Promise.all([mailApi.get(item._id), ensureDomPurify()]);
-        setSelectedEmail(res.email);
-        setReaderViewMode(res.email?.html ? 'html' : 'text');
+        const fetchedEmail = res.email;
+        setSelectedEmail(fetchedEmail);
+        setInlineCidMap({});
+        setReaderViewMode(fetchedEmail?.html ? 'html' : 'text');
         setReplyOpen(false);
         setQuickReplyText('');
+
+        // Hydrate any inline cid: images via authenticated fetch
+        const inlineAtts = (fetchedEmail?.attachments || []).filter(
+          (att) => att.isInline && att.cid
+        );
+        if (inlineAtts.length > 0 && fetchedEmail?._id) {
+          Promise.all(
+            inlineAtts.map(async (att) => [
+              att.cid,
+              await fetchAttachmentDataUrl(fetchedEmail._id, att._id),
+            ])
+          ).then((pairs) => {
+            const nextMap = {};
+            for (const [cid, url] of pairs) {
+              if (cid && url) nextMap[cid] = url;
+            }
+            if (Object.keys(nextMap).length > 0) {
+              setInlineCidMap(nextMap);
+            }
+          });
+        }
         setEmails((prev) =>
           prev.map((e) => (e._id === item._id ? { ...e, isRead: true } : e))
         );
@@ -737,7 +783,9 @@ export default function GmailStyleMailPage() {
         },
       ]
     : [];
-  const safeSrcDoc = selectedEmail?.html ? buildSafeEmailSrcDoc(selectedEmail.html) : '';
+  const safeSrcDoc = selectedEmail?.html
+    ? buildSafeEmailSrcDoc(selectedEmail.html, inlineCidMap)
+    : '';
   const allChecked = emails.length > 0 && selectedIds.length === emails.length;
   const activeTheme = getThemeById(themeId, customThemeImage);
   const isDarkShell = Boolean(activeTheme?.isDarkShell);
@@ -1027,21 +1075,27 @@ export default function GmailStyleMailPage() {
         </div>
 
         {/* Attachments */}
-        {selectedEmail.attachments?.length > 0 && (
+        {(selectedEmail.attachments || []).some((att) => !att.isInline) && (
           <div className="mt-4 flex flex-wrap gap-2">
-            {selectedEmail.attachments.map((att) => (
-              <button
-                key={att._id}
-                onClick={() => downloadAttachmentFile(selectedEmail._id, att._id, att.filename)}
-                className="inline-flex items-center gap-2 rounded-xl border border-[#dadce0] bg-[#f8fafd] px-3 py-2 text-xs text-[#1f1f1f] hover:border-[#0b57d0] hover:bg-[#e8f0fe]"
-              >
-                <Download className="h-3.5 w-3.5 text-[#0b57d0]" />
-                <span className="font-medium">{att.filename}</span>
-                <span className="text-[#5f6368]">
-                  ({Math.max(1, Math.round((att.size || 0) / 1024))} KB)
-                </span>
-              </button>
-            ))}
+            {(selectedEmail.attachments || [])
+              .filter((att) => !att.isInline)
+              .map((att) => (
+                <button
+                  key={att._id}
+                  onClick={() =>
+                    downloadAttachmentFile(selectedEmail._id, att._id, att.filename).catch((err) =>
+                      showToast(err.message || 'Failed to download attachment')
+                    )
+                  }
+                  className="inline-flex max-w-full items-center gap-2 rounded-xl border border-[#dadce0] bg-[#f8fafd] px-3 py-2 text-xs text-[#1f1f1f] transition hover:border-[#0b57d0] hover:bg-[#e8f0fe]"
+                >
+                  <Download className="h-3.5 w-3.5 shrink-0 text-[#0b57d0]" />
+                  <span className="max-w-[200px] truncate font-medium">{att.filename}</span>
+                  <span className="shrink-0 text-[#5f6368]">
+                    ({formatAttachmentSize(att.size)})
+                  </span>
+                </button>
+              ))}
           </div>
         )}
 

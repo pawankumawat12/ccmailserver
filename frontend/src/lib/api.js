@@ -220,3 +220,38 @@ export async function downloadAttachmentFile(emailId, attachmentId, filename) {
   a.remove();
   URL.revokeObjectURL(url);
 }
+
+export async function fetchAttachmentDataUrl(emailId, attachmentId) {
+  let token = getAccessToken();
+  let res = await fetch(
+    `${API_BASE}/api/mail/${emailId}/attachments/${attachmentId}?inline=1`,
+    {
+      credentials: 'include',
+      headers: { Authorization: `Bearer ${token}` },
+    }
+  );
+
+  if (res.status === 401) {
+    token = await refreshAccessToken();
+    if (token) {
+      res = await fetch(
+        `${API_BASE}/api/mail/${emailId}/attachments/${attachmentId}?inline=1`,
+        {
+          credentials: 'include',
+          headers: { Authorization: `Bearer ${token}` },
+        }
+      );
+    }
+  }
+
+  if (!res.ok) return '';
+  const blob = await res.blob();
+  if (!blob.type.startsWith('image/')) return '';
+
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+    reader.onerror = () => resolve('');
+    reader.readAsDataURL(blob);
+  });
+}

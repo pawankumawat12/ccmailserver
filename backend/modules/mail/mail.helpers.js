@@ -1,6 +1,5 @@
 const { simpleParser } = require('mailparser');
-
-const MAX_ATTACHMENT_BYTES = 2 * 1024 * 1024; // 2 MB inline cap for MongoDB doc safety
+const { saveAttachmentBuffer, sanitizeCid } = require('./attachment.storage');
 
 function extractAddressList(field) {
   if (!field || !Array.isArray(field.value)) return [];
@@ -21,6 +20,7 @@ function buildSnippet(text, html) {
 
 /**
  * Parses a raw RFC-822 email stream or Buffer into a normalized Email document payload.
+ * Saves attachments and inline cid images to VPS disk instead of MongoDB base64.
  */
 async function parseRawEmail(rawSource) {
   const parsed = await simpleParser(rawSource);
@@ -29,17 +29,31 @@ async function parseRawEmail(rawSource) {
   const toList = extractAddressList(parsed.to);
   const ccList = extractAddressList(parsed.cc);
 
-  const attachments = (parsed.attachments || []).map((att) => {
+  const attachments = [];
+  for (const att of parsed.attachments || []) {
     const buffer = att.content;
-    const size = att.size || (buffer ? buffer.length : 0);
-    const shouldStore = buffer && size <= MAX_ATTACHMENT_BYTES;
-    return {
-      filename: att.filename || 'attachment',
-      contentType: att.contentType || 'application/octet-stream',
-      size,
-      contentBase64: shouldStore ? buffer.toString('base64') : '',
-    };
-  });
+    if (!buffer || !buffer.length) continue;
+    const rawCid = sanitizeCid(att.cid || att.contentId || '');
+    const isInline = Boolean(
+      rawCid &&
+        (String(att.contentDisposition || '').toLowerCase() === 'inline' ||
+          att.related ||
+          String(att.contentType || '').toLowerCase().startsWith('image/'))
+    );
+    try {
+      const saved = await saveAttachmentBuffer({
+        buffer,
+        filename: att.filename || 'attachment',
+        contentType: att.contentType || 'application/octet-stream',
+        cid: rawCid,
+        isInline,
+        strictValidation: false,
+      });
+      if (saved) attachments.push(saved);
+    } catch (err) {
+      console.warn('[MailParser] Skipped incoming attachment:', att.filename, err.message);
+    }
+  }
 
   const text = parsed.text || '';
   const html = typeof parsed.html === 'string' ? parsed.html : '';

@@ -58,6 +58,7 @@ async function deliverExternalDomain({
   text,
   html,
   inReplyTo,
+  attachments = [],
 }) {
   const mxRecords = await dns.resolveMx(rcptDomain);
   mxRecords.sort((a, b) => a.priority - b.priority);
@@ -108,6 +109,7 @@ async function deliverExternalDomain({
         text: text || '',
         html,
         inReplyTo: inReplyTo || undefined,
+        attachments: attachments.length ? attachments : undefined,
       });
 
       return { ok: true, messageId: info.messageId || '' };
@@ -205,6 +207,7 @@ async function sendDirectEmail({
   text,
   html,
   inReplyTo,
+  attachments = [],
 }) {
   const dkimConfig = buildDkimConfig(domainDoc);
   const heloName = getOutboundHeloHost(domainDoc);
@@ -258,6 +261,7 @@ async function sendDirectEmail({
         text: text || '',
         html,
         inReplyTo: inReplyTo || undefined,
+        attachments: attachments.length ? attachments : undefined,
       });
 
       lastMessageId = info.messageId || lastMessageId;
@@ -288,6 +292,7 @@ async function sendDirectEmail({
         text,
         html,
         inReplyTo,
+        attachments,
       });
       lastMessageId = sent.messageId || lastMessageId;
       if (overallStatus !== 'failed' && overallStatus !== 'queued') {
@@ -350,6 +355,7 @@ function scheduleExternalRetry({
   text,
   html,
   inReplyTo,
+  attachments = [],
   io,
 }) {
   if (!emailId || !Array.isArray(queuedTargets) || queuedTargets.length === 0) return;
@@ -377,6 +383,7 @@ function scheduleExternalRetry({
           text,
           html,
           inReplyTo,
+          attachments,
         });
         latestMessageId = sent.messageId || latestMessageId;
       } catch (err) {
