@@ -34,6 +34,8 @@ import {
   Palette,
   ChevronDown,
   ShieldCheck,
+  Users,
+  Settings2,
 } from 'lucide-react';
 import {
   authApi,
@@ -73,6 +75,10 @@ const ThemePickerModal = dynamic(
 
 function isAdminRole(role) {
   return role === 'super_admin' || role === 'admin';
+}
+
+function canManageMailboxes(role) {
+  return role === 'super_admin' || role === 'admin' || role === 'hrm';
 }
 
 let domPurifyCache = null;
@@ -632,7 +638,7 @@ export default function GmailStyleMailPage() {
 
   function openReply(email) {
     const replyFrom = String(
-      (isAdminRole(user?.role) ? user?.email : user?.mailboxAddress || user?.email) || ''
+      (canManageMailboxes(user?.role) ? user?.email : user?.mailboxAddress || user?.email) || ''
     )
       .trim()
       .toLowerCase();
@@ -652,7 +658,7 @@ export default function GmailStyleMailPage() {
     setSendingQuickReply(true);
     try {
       const replyFrom = String(
-        (isAdminRole(user?.role) ? user?.email : user?.mailboxAddress || user?.email) || ''
+        (canManageMailboxes(user?.role) ? user?.email : user?.mailboxAddress || user?.email) || ''
       )
         .trim()
         .toLowerCase();
@@ -712,8 +718,10 @@ export default function GmailStyleMailPage() {
 
   const isSuperAdmin = user?.role === 'super_admin';
   const isAdmin = isAdminRole(user?.role);
+  const isHrm = user?.role === 'hrm';
+  const hasAdminPanel = canManageMailboxes(user?.role);
   const ownMailboxAddress = String(
-    (isAdmin ? user.email : user.mailboxAddress || user.email) || ''
+    (hasAdminPanel ? user.email : user.mailboxAddress || user.email) || ''
   )
     .trim()
     .toLowerCase();
@@ -890,7 +898,9 @@ export default function GmailStyleMailPage() {
                 ? 'Private Super Admin mailbox'
                 : isAdmin
                   ? 'Private Admin mailbox'
-                  : 'Private mailbox session'}
+                  : isHrm
+                    ? 'Private HRM mailbox'
+                    : 'Private mailbox session'}
             </div>
           </div>
         </div>
@@ -1205,35 +1215,7 @@ export default function GmailStyleMailPage() {
 
         {/* Right Utility Icons + Profile Bubble */}
         <div className="relative flex shrink-0 items-center gap-0.5 sm:gap-1.5">
-          {isSuperAdmin && (
-            <button
-              onClick={() => router.push('/admins')}
-              className={`inline-flex items-center gap-1.5 rounded-full p-2 text-xs font-medium sm:px-3 sm:py-2 ${
-                isDarkShell
-                  ? 'text-white hover:bg-white/15'
-                  : 'text-[#444746] hover:bg-[#eaeef5]'
-              }`}
-              title="Manage Admins (Super Admin only)"
-            >
-              <ShieldCheck className={`h-4 w-4 ${isDarkShell ? 'text-white' : 'text-[#0b57d0]'}`} />
-              <span className="hidden sm:inline">Admins</span>
-            </button>
-          )}
-
-          {isAdmin ? (
-            <button
-              onClick={() => setShowDomains(true)}
-              className={`inline-flex items-center gap-1.5 rounded-full p-2 text-xs font-medium sm:px-3 sm:py-2 ${
-                isDarkShell
-                  ? 'text-white hover:bg-white/15'
-                  : 'text-[#444746] hover:bg-[#eaeef5]'
-              }`}
-              title="Domains & Mailboxes"
-            >
-              <Globe className={`h-4 w-4 ${isDarkShell ? 'text-white' : 'text-[#0b57d0]'}`} />
-              <span className="hidden sm:inline">Domains</span>
-            </button>
-          ) : (
+          {!hasAdminPanel && (
             <span
               className={`hidden rounded-full px-3 py-1 text-xs font-medium sm:inline-flex ${
                 isDarkShell ? 'bg-white/20 text-white' : 'bg-[#e8f0fe] text-[#0b57d0]'
@@ -1367,29 +1349,21 @@ export default function GmailStyleMailPage() {
                       <ShieldCheck className="h-3 w-3" /> Admin
                     </div>
                   )}
-                  {isAdmin && (
+                  {isHrm && (
+                    <div className="mt-1.5 inline-flex items-center gap-1 rounded-full bg-[#fef7e0] px-2.5 py-0.5 text-[10px] font-semibold text-[#b06000]">
+                      <Users className="h-3 w-3" /> HRM
+                    </div>
+                  )}
+                  {hasAdminPanel && (
                     <button
                       onClick={() => {
                         setShowProfileMenu(false);
-                        setShowDomains(true);
+                        router.push('/administration');
                       }}
-                      className="mt-3 w-full rounded-full border border-[#747775] py-1.5 text-xs font-medium text-[#0b57d0] hover:bg-[#f0f4f9]"
+                      className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-full border border-[#0b57d0] py-1.5 text-xs font-medium text-[#0b57d0] hover:bg-[#f0f4f9]"
                     >
-                      Manage Mailboxes &amp; DNS
+                      <Settings2 className="h-3.5 w-3.5" /> Control Panel
                     </button>
-                  )}
-                  {isSuperAdmin && (
-                    <>
-                      <button
-                        onClick={() => {
-                          setShowProfileMenu(false);
-                          router.push('/admins');
-                        }}
-                        className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-full border border-[#0b57d0] py-1.5 text-xs font-medium text-[#0b57d0] hover:bg-[#f0f4f9]"
-                      >
-                        <ShieldCheck className="h-3.5 w-3.5" /> Manage Admins
-                      </button>
-                    </>
                   )}
                   {!isSuperAdmin && (
                     <button
@@ -1661,9 +1635,9 @@ export default function GmailStyleMailPage() {
                       >
                         <Pencil className="h-3.5 w-3.5" /> Compose Mail
                       </button>
-                      {isAdmin && (
+                      {hasAdminPanel && (
                         <button
-                          onClick={() => setShowDomains(true)}
+                          onClick={() => router.push('/administration?tab=domains')}
                           className="inline-flex items-center gap-1.5 rounded-full border border-[#dadce0] px-4 py-2 text-xs font-medium text-[#444746] hover:bg-[#f1f3f4]"
                         >
                           <Globe className="h-3.5 w-3.5" /> Manage Mailboxes
@@ -1881,10 +1855,11 @@ export default function GmailStyleMailPage() {
 
       {/* Modals */}
       <div className="text-[#1f1f1f]">
-      {isAdmin && showDomains && (
+      {hasAdminPanel && showDomains && (
         <DomainManagerModal
           isOpen={showDomains}
           onClose={() => setShowDomains(false)}
+          isAdmin={isAdmin}
           domains={domains}
           mailboxes={mailboxes}
           onChanged={async () => {
@@ -1892,7 +1867,7 @@ export default function GmailStyleMailPage() {
             setMailboxFilter('all');
             setSelectedEmail(null);
             await loadEmails();
-            showToast('Domains & mailboxes updated');
+            showToast(isAdmin ? 'Domains & mailboxes updated' : 'Mailboxes updated');
           }}
         />
       )}
@@ -1905,7 +1880,7 @@ export default function GmailStyleMailPage() {
           domains={domains}
           initialDraft={composeDraft}
           onOpenDomains={
-            isAdmin
+            hasAdminPanel
               ? () => {
                   setShowCompose(false);
                   setShowDomains(true);

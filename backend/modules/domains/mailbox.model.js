@@ -13,6 +13,12 @@ const mailboxSchema = new mongoose.Schema(
       ref: 'User',
       default: null,
     },
+    createdBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
+      index: true,
+    },
     domainId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'Domain',
@@ -47,6 +53,7 @@ const mailboxSchema = new mongoose.Schema(
 );
 
 mailboxSchema.index({ userId: 1, domainId: 1, createdAt: 1 });
+mailboxSchema.index({ userId: 1, createdBy: 1, domainId: 1, createdAt: 1 });
 mailboxSchema.index({ userId: 1, isActive: 1, address: 1 });
 mailboxSchema.index({ userId: 1, memberUserId: 1 });
 

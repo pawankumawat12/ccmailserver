@@ -5,7 +5,7 @@ const { Server } = require('socket.io');
 const app = require('./app');
 const { connectDB } = require('./config/db');
 const { verifyAccessToken } = require('./utils/tokens');
-const { isAdminRole } = require('./utils/authMiddleware');
+const { canManageMailboxes } = require('./utils/authMiddleware');
 const User = require('./modules/auth/auth.model');
 const { syncAdminFromEnv } = require('./scripts/seedAdmin');
 const { startSmtpServer } = require('./modules/smtp/smtp.service');
@@ -38,9 +38,9 @@ async function bootstrap() {
       }
 
       socket.userId = String(user._id);
-      socket.userRole = isAdminRole(user.role) ? user.role : 'user';
+      socket.userRole = canManageMailboxes(user.role) ? user.role : 'user';
       socket.mailboxAddress = String(
-        (isAdminRole(user.role) ? user.email : user.mailboxAddress) || ''
+        (canManageMailboxes(user.role) ? user.email : user.mailboxAddress) || ''
       )
         .trim()
         .toLowerCase();

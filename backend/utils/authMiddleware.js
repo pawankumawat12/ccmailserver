@@ -5,6 +5,14 @@ function isAdminRole(role) {
   return role === 'super_admin' || role === 'admin';
 }
 
+function isHrmRole(role) {
+  return role === 'hrm';
+}
+
+function canManageMailboxes(role) {
+  return role === 'super_admin' || role === 'admin' || role === 'hrm';
+}
+
 function getWorkspaceOwnerId(user) {
   if (!user) return null;
   if (user.role === 'super_admin') return user._id;
@@ -64,6 +72,16 @@ function requireAdmin(req, res, next) {
 }
 
 /**
+ * Restricts route access to Super Admin, Admin, and HRM accounts (mailbox management only).
+ */
+function requireMailboxManager(req, res, next) {
+  if (!req.user || !canManageMailboxes(req.user.role)) {
+    return res.status(403).json({ message: 'Mailbox management access required' });
+  }
+  next();
+}
+
+/**
  * Restricts route access strictly to the Super Admin account.
  */
 function requireSuperAdmin(req, res, next) {
@@ -76,7 +94,10 @@ function requireSuperAdmin(req, res, next) {
 module.exports = {
   protect,
   requireAdmin,
+  requireMailboxManager,
   requireSuperAdmin,
   isAdminRole,
+  isHrmRole,
+  canManageMailboxes,
   getWorkspaceOwnerId,
 };

@@ -122,6 +122,22 @@ export const adminsApi = {
   remove: (id) => apiRequest(`/api/auth/admins/${id}`, { method: 'DELETE' }),
 };
 
+export const hrmsApi = {
+  list: (params = {}) => {
+    const qs = new URLSearchParams();
+    Object.entries(params).forEach(([key, val]) => {
+      if (val !== undefined && val !== null && val !== '') qs.set(key, String(val));
+    });
+    const query = qs.toString();
+    return apiRequest(query ? `/api/auth/hrms?${query}` : '/api/auth/hrms');
+  },
+  create: (payload) =>
+    apiRequest('/api/auth/hrms', { method: 'POST', body: JSON.stringify(payload) }),
+  update: (id, payload) =>
+    apiRequest(`/api/auth/hrms/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+  remove: (id) => apiRequest(`/api/auth/hrms/${id}`, { method: 'DELETE' }),
+};
+
 export const domainsApi = {
   list: (params = {}) => {
     const qs = new URLSearchParams();

@@ -11,8 +11,12 @@ const {
   createAdmin,
   updateAdmin,
   deleteAdmin,
+  listHrms,
+  createHrm,
+  updateHrm,
+  deleteHrm,
 } = require('./auth.controller');
-const { protect, requireSuperAdmin } = require('../../utils/authMiddleware');
+const { protect, requireAdmin, requireSuperAdmin } = require('../../utils/authMiddleware');
 
 const router = express.Router();
 
@@ -35,5 +39,10 @@ router.get('/admins', protect, requireSuperAdmin, listAdmins);
 router.post('/admins', protect, requireSuperAdmin, createAdmin);
 router.patch('/admins/:id', protect, requireSuperAdmin, updateAdmin);
 router.delete('/admins/:id', protect, requireSuperAdmin, deleteAdmin);
+
+router.get('/hrms', protect, requireAdmin, listHrms);
+router.post('/hrms', protect, requireAdmin, createHrm);
+router.patch('/hrms/:id', protect, requireAdmin, updateHrm);
+router.delete('/hrms/:id', protect, requireAdmin, deleteHrm);
 
 module.exports = router;

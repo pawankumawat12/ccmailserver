@@ -34,7 +34,7 @@ async function resolveSingleRecipient(addr) {
       }
       const adminOnDomain = await User.findOne({
         email: addr,
-        role: { $in: ['super_admin', 'admin'] },
+        role: { $in: ['super_admin', 'admin', 'hrm'] },
         isActive: { $ne: false },
       });
       if (adminOnDomain) {
@@ -52,7 +52,7 @@ async function resolveSingleRecipient(addr) {
 
   const exactUser = await User.findOne({
     email: addr,
-    role: { $in: ['super_admin', 'admin'] },
+    role: { $in: ['super_admin', 'admin', 'hrm'] },
     isActive: { $ne: false },
   });
   if (exactUser) {
@@ -182,7 +182,7 @@ function startSmtpServer(io) {
             Mailbox.exists({ address: addr, isActive: true }),
             User.exists({
               email: addr,
-              role: { $in: ['super_admin', 'admin'] },
+              role: { $in: ['super_admin', 'admin', 'hrm'] },
               isActive: { $ne: false },
             }),
           ]);

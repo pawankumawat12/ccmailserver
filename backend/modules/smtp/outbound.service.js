@@ -149,7 +149,7 @@ async function classifyRecipient(rawAddress) {
     Mailbox.findOne({ address, isActive: true }).select('_id domain').lean(),
     User.findOne({
       email: address,
-      role: { $in: ['super_admin', 'admin'] },
+      role: { $in: ['super_admin', 'admin', 'hrm'] },
       isActive: { $ne: false },
     })
       .select('_id')

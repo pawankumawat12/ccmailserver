@@ -3,7 +3,10 @@ const Email = require('./email.model');
 const Domain = require('../domains/domain.model');
 const Mailbox = require('../domains/mailbox.model');
 const User = require('../auth/auth.model');
-const { isAdminRole, getWorkspaceOwnerId } = require('../../utils/authMiddleware');
+const {
+  canManageMailboxes,
+  getWorkspaceOwnerId,
+} = require('../../utils/authMiddleware');
 const { buildSnippet } = require('./mail.helpers');
 const {
   sendDirectEmail,
@@ -35,7 +38,7 @@ function sanitizeDownloadFilename(name) {
 
 function getOwnMailboxAddress(user) {
   if (!user) return '';
-  return String((isAdminRole(user.role) ? user.email : user.mailboxAddress) || '')
+  return String((canManageMailboxes(user.role) ? user.email : user.mailboxAddress) || '')
     .trim()
     .toLowerCase();
 }
@@ -199,7 +202,7 @@ async function getEmailById(req, res, next) {
 }
 
 async function resolveSenderContext(reqUser, requestedFromAddress = '') {
-  const isAdminUser = isAdminRole(reqUser.role);
+  const isPrivilegedAccount = canManageMailboxes(reqUser.role);
   const ownerAdminId = getWorkspaceOwnerId(reqUser);
   const ownAddress = getOwnMailboxAddress(reqUser);
 
@@ -223,7 +226,7 @@ async function resolveSenderContext(reqUser, requestedFromAddress = '') {
     address: senderEmail,
     isActive: true,
   });
-  const isAdminAccountFallback = !matchedMailbox && isAdminUser;
+  const isAdminAccountFallback = !matchedMailbox && isPrivilegedAccount;
 
   if (!matchedMailbox && !isAdminAccountFallback) {
     const err = new Error(`Mailbox "${senderEmail}" does not exist or is inactive.`);
@@ -626,7 +629,7 @@ async function checkRecipient(req, res, next) {
       Mailbox.findOne({ address, isActive: true }).select('displayName').lean(),
       User.findOne({
         email: address,
-        role: { $in: ['super_admin', 'admin'] },
+        role: { $in: ['super_admin', 'admin', 'hrm'] },
         isActive: { $ne: false },
       })
         .select('name')

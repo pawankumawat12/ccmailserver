@@ -7,7 +7,11 @@ const RefreshToken = require('../auth/refreshToken.model');
 const Email = require('../mail/email.model');
 const { encryptSecret } = require('../../utils/crypto');
 const { generateDkimKeyPair, buildDnsInstructions } = require('./dkim.utils');
-const { isAdminRole, getWorkspaceOwnerId } = require('../../utils/authMiddleware');
+const {
+  isAdminRole,
+  canManageMailboxes,
+  getWorkspaceOwnerId,
+} = require('../../utils/authMiddleware');
 const env = require('../../config/env');
 
 const DOMAIN_REGEX = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}$/;
@@ -15,6 +19,14 @@ const DOMAIN_REGEX = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}$/;
 function isDefaultPrimaryDomain(domain) {
   const clean = String(domain || '').trim().toLowerCase();
   return Boolean(clean && env.primaryDomain && clean === env.primaryDomain);
+}
+
+function buildMailboxScopeFilter(reqUser, ownerAdminId, extra = {}) {
+  const filter = { userId: ownerAdminId, ...extra };
+  if (reqUser?.role !== 'super_admin') {
+    filter.createdBy = reqUser._id;
+  }
+  return filter;
 }
 
 function isLocalTestDomainName(domain) {
@@ -167,7 +179,7 @@ function serializeMailbox(doc, actorUser = null) {
 
 async function listDomains(req, res, next) {
   try {
-    if (!isAdminRole(req.user.role)) {
+    if (!canManageMailboxes(req.user.role)) {
       const ownMailbox = await Mailbox.findOne({
         userId: req.user.adminUserId,
         address: req.user.mailboxAddress,
@@ -184,6 +196,7 @@ async function listDomains(req, res, next) {
     }
 
     const ownerAdminId = getWorkspaceOwnerId(req.user);
+    const isAdminUser = isAdminRole(req.user.role);
 
     const rawDomainSearch =
       typeof req.query.domainSearch === 'string'
@@ -198,7 +211,7 @@ async function listDomains(req, res, next) {
       typeof req.query.domainId === 'string' && mongoose.isValidObjectId(req.query.domainId)
         ? req.query.domainId
         : '';
-    const includeDns = req.query.includeDns !== 'false';
+    const includeDns = isAdminUser && req.query.includeDns !== 'false';
 
     const dPage = Math.max(1, Number(req.query.domainPage) || 1);
     const dLimit = Math.min(200, Math.max(1, Number(req.query.domainLimit) || 50));
@@ -215,7 +228,7 @@ async function listDomains(req, res, next) {
       domainFilter.domain = new RegExp(escaped, 'i');
     }
 
-    const mailboxFilter = { userId: ownerAdminId };
+    const mailboxFilter = buildMailboxScopeFilter(req.user, ownerAdminId);
     if (exactDomainId) {
       mailboxFilter.domainId = new mongoose.Types.ObjectId(exactDomainId);
     } else if (exactDomain) {
@@ -247,19 +260,37 @@ async function listDomains(req, res, next) {
     const countsAgg =
       pageDomainNames.length > 0
         ? await Mailbox.aggregate([
-            { $match: { userId: ownerAdminId, domain: { $in: pageDomainNames } } },
+            {
+              $match: buildMailboxScopeFilter(req.user, ownerAdminId, {
+                domain: { $in: pageDomainNames },
+              }),
+            },
             { $group: { _id: '$domain', count: { $sum: 1 } } },
           ])
         : [];
     const countMap = new Map(countsAgg.map((c) => [c._id, c.count]));
 
     const serializedDomains = domains
-      .map((d) =>
-        serializeDomain(d, {
+      .map((d) => {
+        if (!isAdminUser) {
+          return {
+            id: d._id,
+            domain: d.domain,
+            isDefault: isDefaultPrimaryDomain(d.domain),
+            mailboxCount: countMap.get(d.domain) || 0,
+            dnsVerified: Boolean(
+              isLocalTestDomainName(d.domain) || d.lastDnsCheck?.allVerified
+            ),
+            missingRecords: Array.isArray(d.lastDnsCheck?.missingRecords)
+              ? d.lastDnsCheck.missingRecords
+              : [],
+          };
+        }
+        return serializeDomain(d, {
           includeDns,
           mailboxCount: countMap.get(d.domain) || 0,
-        })
-      )
+        });
+      })
       .sort((a, b) => Number(Boolean(b.isDefault)) - Number(Boolean(a.isDefault)));
 
     return res.json({
@@ -446,6 +477,20 @@ async function deleteDomain(req, res, next) {
       });
     }
 
+    if (req.user.role !== 'super_admin') {
+      const hasOtherMailboxes = await Mailbox.exists({
+        domainId: domainDoc._id,
+        userId: ownerAdminId,
+        createdBy: { $ne: req.user._id },
+      });
+      if (hasOtherMailboxes) {
+        return res.status(403).json({
+          message:
+            'Cannot delete a domain that contains mailboxes created by another admin or Super Admin.',
+        });
+      }
+    }
+
     await removeDomainsWithData(ownerAdminId, [domainDoc]);
     return res.json({ message: 'Domain, mailboxes, and emails deleted' });
   } catch (err) {
@@ -476,6 +521,20 @@ async function bulkDeleteDomains(req, res, next) {
       return res.status(400).json({
         message: `Default domain (${env.primaryDomain}) cannot be deleted.`,
       });
+    }
+
+    if (req.user.role !== 'super_admin') {
+      const hasOtherMailboxes = await Mailbox.exists({
+        domainId: { $in: domainDocs.map((d) => d._id) },
+        userId: ownerAdminId,
+        createdBy: { $ne: req.user._id },
+      });
+      if (hasOtherMailboxes) {
+        return res.status(403).json({
+          message:
+            'Cannot delete domains containing mailboxes created by another admin or Super Admin.',
+        });
+      }
     }
 
     const deletedCount = await removeDomainsWithData(ownerAdminId, domainDocs);
@@ -549,6 +608,7 @@ async function createMailbox(req, res, next) {
       const mailbox = await Mailbox.create({
         userId: ownerAdminId,
         memberUserId: memberUser._id,
+        createdBy: req.user._id,
         domainId: domainDoc._id,
         domain: domainDoc.domain,
         address,
@@ -580,10 +640,9 @@ async function resetMailboxPassword(req, res, next) {
     }
 
     const ownerAdminId = getWorkspaceOwnerId(req.user);
-    const mailbox = await Mailbox.findOne({
-      _id: req.params.mailboxId,
-      userId: ownerAdminId,
-    });
+    const mailbox = await Mailbox.findOne(
+      buildMailboxScopeFilter(req.user, ownerAdminId, { _id: req.params.mailboxId })
+    );
     if (!mailbox) return res.status(404).json({ message: 'Mailbox not found' });
 
     let memberUser = mailbox.memberUserId
@@ -640,10 +699,9 @@ async function updateMailbox(req, res, next) {
     }
 
     const ownerAdminId = getWorkspaceOwnerId(req.user);
-    const mailbox = await Mailbox.findOne({
-      _id: req.params.mailboxId,
-      userId: ownerAdminId,
-    });
+    const mailbox = await Mailbox.findOne(
+      buildMailboxScopeFilter(req.user, ownerAdminId, { _id: req.params.mailboxId })
+    );
     if (!mailbox) return res.status(404).json({ message: 'Mailbox not found' });
 
     const isPrimaryAdmin =
@@ -770,10 +828,9 @@ async function deleteMailbox(req, res, next) {
     }
 
     const ownerAdminId = getWorkspaceOwnerId(req.user);
-    const mailbox = await Mailbox.findOne({
-      _id: req.params.mailboxId,
-      userId: ownerAdminId,
-    });
+    const mailbox = await Mailbox.findOne(
+      buildMailboxScopeFilter(req.user, ownerAdminId, { _id: req.params.mailboxId })
+    );
     if (!mailbox) return res.status(404).json({ message: 'Mailbox not found' });
 
     if (
