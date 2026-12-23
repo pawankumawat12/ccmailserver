@@ -52,6 +52,55 @@ const NO_RETRY_PATHS = new Set([
   '/api/auth/change-password',
 ]);
 
+function extractErrorMessage(res, rawText = '', parsedData = {}) {
+  const jsonMsg =
+    parsedData?.message ||
+    parsedData?.error ||
+    parsedData?.detail ||
+    '';
+  if (typeof jsonMsg === 'string' && jsonMsg.trim()) {
+    return jsonMsg.trim();
+  }
+
+  const text = String(rawText || '').trim();
+  if (text) {
+    // Handle HTML error pages (e.g. Nginx 413 Request Entity Too Large / 502 Bad Gateway)
+    const isHtml = /<(?:!doctype|html|head|body|title|h1)\b/i.test(text);
+    if (isHtml) {
+      const h1Match = text.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
+      const titleMatch = text.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+      const extracted = (h1Match?.[1] || titleMatch?.[1] || '')
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (extracted) {
+        if (res.status === 413) {
+          return `${extracted} — server/Nginx upload limit exceeded (max 10 MB/file, 20 MB total).`;
+        }
+        return extracted.slice(0, 220);
+      }
+    } else {
+      return text.replace(/\s+/g, ' ').slice(0, 220);
+    }
+  }
+
+  const statusHints = {
+    400: 'Bad Request — invalid input or request payload.',
+    401: 'Unauthorized — please sign in again.',
+    403: 'Forbidden — you do not have permission for this action.',
+    404: 'Not Found — requested resource does not exist.',
+    413: 'Payload Too Large — file exceeds the allowed upload limit (max 10 MB/file, 20 MB total).',
+    429: 'Too Many Requests — please wait a moment and try again.',
+    500: 'Internal Server Error — check backend logs for details.',
+    502: 'Bad Gateway — backend mail server is unreachable or restarting.',
+    503: 'Service Unavailable — server is temporarily overloaded or down.',
+    504: 'Gateway Time-out — server took too long to respond.',
+  };
+  if (statusHints[res.status]) return statusHints[res.status];
+
+  return res.statusText ? `${res.status} ${res.statusText}` : `HTTP Error ${res.status}`;
+}
+
 async function apiRequest(path, options = {}, allowRetry = true) {
   const headers = {
     'Content-Type': 'application/json',
@@ -76,7 +125,16 @@ async function apiRequest(path, options = {}, allowRetry = true) {
     }
   }
 
-  const data = await res.json().catch(() => ({}));
+  const rawText = await res.text().catch(() => '');
+  let data = {};
+  if (rawText) {
+    try {
+      data = JSON.parse(rawText);
+    } catch {
+      data = {};
+    }
+  }
+
   if (!res.ok) {
     if (
       res.status === 403 &&
@@ -86,7 +144,7 @@ async function apiRequest(path, options = {}, allowRetry = true) {
     ) {
       window.location.replace('/login');
     }
-    const err = new Error(data.message || `Request failed (${res.status})`);
+    const err = new Error(extractErrorMessage(res, rawText, data));
     err.status = res.status;
     err.data = data;
     throw err;
@@ -227,7 +285,21 @@ export async function downloadAttachmentFile(emailId, attachmentId, filename) {
     }
   }
 
-  if (!res.ok) throw new Error('Failed to download attachment');
+  if (!res.ok) {
+    const rawText = await res.text().catch(() => '');
+    let data = {};
+    if (rawText) {
+      try {
+        data = JSON.parse(rawText);
+      } catch {
+        data = {};
+      }
+    }
+    const err = new Error(extractErrorMessage(res, rawText, data));
+    err.status = res.status;
+    err.data = data;
+    throw err;
+  }
   const blob = await res.blob();
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
