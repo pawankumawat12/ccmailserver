@@ -17,7 +17,7 @@ const {
 const { getWorkspaceOwnerId } = require('../../utils/authMiddleware');
 const env = require('../../config/env');
 
-const MAX_SMTP_BYTES = env.smtpMaxBytes; // 10 MB default
+const MAX_SMTP_BYTES = env.smtpMaxBytes; // 35 MB default (fits 20 MB attachments in base64 MIME)
 const MAX_RECIPIENTS = 50;
 
 /**

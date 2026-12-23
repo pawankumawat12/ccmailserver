@@ -5,7 +5,7 @@ const Mailbox = require('./mailbox.model');
 const User = require('../auth/auth.model');
 const RefreshToken = require('../auth/refreshToken.model');
 const Email = require('../mail/email.model');
-const { deleteEmailAttachmentFiles } = require('../mail/attachment.storage');
+const { deleteUnreferencedAttachmentFiles } = require('../mail/attachment.storage');
 const { encryptSecret } = require('../../utils/crypto');
 const { generateDkimKeyPair, buildDnsInstructions } = require('./dkim.utils');
 const {
@@ -459,12 +459,12 @@ async function removeDomainsWithData(adminUserId, domainDocs) {
   }
 
   const domainEmails = await Email.find({ userId: adminUserId, domain: { $in: domainNames } })
-    .select('attachments.storagePath')
+    .select('attachments.storageKey attachments.storagePath')
     .lean();
-  await deleteEmailAttachmentFiles(domainEmails);
 
   await Mailbox.deleteMany({ domainId: { $in: domainIds }, userId: adminUserId });
   await Email.deleteMany({ userId: adminUserId, domain: { $in: domainNames } });
+  await deleteUnreferencedAttachmentFiles(domainEmails);
   return domainDocs.length;
 }
 
@@ -871,14 +871,14 @@ async function deleteMailbox(req, res, next) {
       userId: ownerAdminId,
       mailboxAddress: mailbox.address,
     })
-      .select('attachments.storagePath')
+      .select('attachments.storageKey attachments.storagePath')
       .lean();
-    await deleteEmailAttachmentFiles(mailboxEmails);
 
     const emailCleanup = await Email.deleteMany({
       userId: ownerAdminId,
       mailboxAddress: mailbox.address,
     });
+    await deleteUnreferencedAttachmentFiles(mailboxEmails);
     await Mailbox.deleteOne({ _id: mailbox._id });
     return res.json({
       message: `Mailbox ${mailbox.address} removed`,

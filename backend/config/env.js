@@ -79,6 +79,18 @@ const cookieSecure =
       ? explicitCookieSecure
       : isProduction && allOriginsHttps;
 
+function normalizeSpacesEndpoint(raw) {
+  const clean = toStr(raw).replace(/\/+$/, '');
+  if (!clean) return '';
+  if (/^https?:\/\//i.test(clean)) return clean;
+  return `https://${clean}`;
+}
+
+function normalizeFolderPrefix(raw, fallback = 'attachments') {
+  const clean = toStr(raw, fallback).replace(/^\/+|\/+$/g, '');
+  return clean || fallback;
+}
+
 const mailDomain = toStr(process.env.MAIL_DOMAIN, 'local.test').toLowerCase();
 const seedAdminEmail = toStr(process.env.SEED_ADMIN_EMAIL).toLowerCase();
 const primaryDomain = resolvePrimaryDomain(mailDomain, seedAdminEmail);
@@ -118,11 +130,17 @@ const env = Object.freeze({
     toStr(process.env.SMTP_HOST, '0.0.0.0')
   ),
   appPasswordMaxPerHour: toNum(process.env.APP_PASSWORD_MAX_PER_HOUR, 0),
-  smtpMaxBytes: toNum(process.env.SMTP_MAX_BYTES, 25 * 1024 * 1024),
+  smtpMaxBytes: toNum(process.env.SMTP_MAX_BYTES, 35 * 1024 * 1024),
   attachmentsDir: toStr(
     process.env.ATTACHMENTS_DIR,
     path.resolve(__dirname, '../uploads/attachments')
   ),
+  doSpacesKey: toStr(process.env.DO_SPACES_KEY),
+  doSpacesSecret: toStr(process.env.DO_SPACES_SECRET),
+  doSpacesEndpoint: normalizeSpacesEndpoint(process.env.DO_SPACES_ENDPOINT),
+  doSpacesRegion: toStr(process.env.DO_SPACES_REGION, 'sgp1'),
+  doSpacesBucket: toStr(process.env.DO_SPACES_BUCKET),
+  doSpacesRootFolder: normalizeFolderPrefix(process.env.DO_SPACES_ROOT_FOLDER, 'attachments'),
   maxAttachmentFileBytes: toNum(process.env.MAX_ATTACHMENT_FILE_BYTES, 10 * 1024 * 1024),
   maxAttachmentTotalBytes: toNum(process.env.MAX_ATTACHMENT_TOTAL_BYTES, 20 * 1024 * 1024),
   maxAttachmentsPerEmail: toNum(process.env.MAX_ATTACHMENTS_PER_EMAIL, 10),

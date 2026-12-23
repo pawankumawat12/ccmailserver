@@ -8,11 +8,13 @@ const { verifyAccessToken } = require('./utils/tokens');
 const { canManageMailboxes } = require('./utils/authMiddleware');
 const User = require('./modules/auth/auth.model');
 const { syncAdminFromEnv } = require('./scripts/seedAdmin');
+const { logStorageStatus } = require('./modules/mail/attachment.storage');
 const { startSmtpServer, startSmtpSubmissionServer } = require('./modules/smtp/smtp.service');
 
 async function bootstrap() {
   await connectDB();
   await syncAdminFromEnv();
+  logStorageStatus();
 
   const server = http.createServer(app);
   const io = new Server(server, {

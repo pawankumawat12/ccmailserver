@@ -13,6 +13,8 @@ const attachmentSchema = new mongoose.Schema(
     filename: { type: String, default: 'attachment' },
     contentType: { type: String, default: 'application/octet-stream' },
     size: { type: Number, default: 0 },
+    storageProvider: { type: String, enum: ['local', 'spaces', 'mongo'], default: 'local' },
+    storageKey: { type: String, default: '' },
     storagePath: { type: String, default: '' },
     contentBase64: { type: String, default: '' },
     cid: { type: String, default: '' },

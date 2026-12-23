@@ -25,6 +25,67 @@ const BLOCKED_EXTENSIONS = new Set([
   '.cpl',
 ]);
 
+let s3ClientInstance = null;
+let s3SdkCache = null;
+
+function getMissingSpacesVars() {
+  const missing = [];
+  if (!env.doSpacesEndpoint) missing.push('DO_SPACES_ENDPOINT');
+  if (!env.doSpacesRegion) missing.push('DO_SPACES_REGION');
+  if (!env.doSpacesBucket) missing.push('DO_SPACES_BUCKET');
+  if (!env.doSpacesKey) missing.push('DO_SPACES_KEY');
+  if (!env.doSpacesSecret) missing.push('DO_SPACES_SECRET');
+  return missing;
+}
+
+function isSpacesConfigured() {
+  return getMissingSpacesVars().length === 0;
+}
+
+function logStorageStatus() {
+  const missing = getMissingSpacesVars();
+  if (missing.length === 0) {
+    console.log(
+      `[Attachments] Storage: DigitalOcean Spaces (bucket: ${env.doSpacesBucket}, endpoint: ${env.doSpacesEndpoint}, prefix: ${env.doSpacesRootFolder})`
+    );
+    return;
+  }
+  const hasAnyExplicit = Boolean(
+    env.doSpacesEndpoint || env.doSpacesBucket || env.doSpacesKey || env.doSpacesSecret
+  );
+  if (hasAnyExplicit) {
+    console.warn(
+      `[Attachments] WARNING: Incomplete DigitalOcean Spaces config — missing: ${missing.join(', ')}. Falling back to local disk: ${ATTACHMENTS_ROOT}`
+    );
+    return;
+  }
+  console.log(`[Attachments] Storage: Local disk (${ATTACHMENTS_ROOT})`);
+}
+
+function getSpacesSdk() {
+  if (!s3SdkCache) {
+    s3SdkCache = require('@aws-sdk/client-s3');
+  }
+  return s3SdkCache;
+}
+
+function getSpacesClient() {
+  if (!isSpacesConfigured()) return null;
+  if (!s3ClientInstance) {
+    const { S3Client } = getSpacesSdk();
+    s3ClientInstance = new S3Client({
+      endpoint: env.doSpacesEndpoint,
+      region: env.doSpacesRegion,
+      forcePathStyle: false,
+      credentials: {
+        accessKeyId: env.doSpacesKey,
+        secretAccessKey: env.doSpacesSecret,
+      },
+    });
+  }
+  return s3ClientInstance;
+}
+
 function formatBytes(bytes = 0) {
   const num = Number(bytes) || 0;
   if (num < 1024) return `${num} B`;
@@ -82,12 +143,18 @@ function makeStorageRelativePath(filename) {
   return path.posix.join(year, month, name);
 }
 
+function makeSpacesObjectKey(relativePath) {
+  const root = String(env.doSpacesRootFolder || 'attachments').replace(/^\/+|\/+$/g, '');
+  return root ? `${root}/${relativePath}` : relativePath;
+}
+
 async function ensureDir(dirPath) {
   await fsp.mkdir(dirPath, { recursive: true });
 }
 
 /**
- * Validates and persists a Buffer to VPS disk inside ATTACHMENTS_ROOT.
+ * Validates and persists a Buffer to DigitalOcean Spaces (when configured)
+ * or falls back cleanly to local VPS disk inside ATTACHMENTS_ROOT.
  */
 async function saveAttachmentBuffer({
   buffer,
@@ -118,9 +185,7 @@ async function saveAttachmentBuffer({
       throw err;
     }
     if (isInline && !isAllowedInlineImage(safeMime, safeName)) {
-      const err = new Error(
-        `Inline image "${safeName}" must be PNG, JPEG, GIF, or WebP.`
-      );
+      const err = new Error(`Inline image "${safeName}" must be PNG, JPEG, GIF, or WebP.`);
       err.status = 400;
       throw err;
     }
@@ -137,8 +202,42 @@ async function saveAttachmentBuffer({
     return null;
   }
 
-  const storagePath = makeStorageRelativePath(safeName);
-  const fullPath = resolveSafeStoragePath(storagePath);
+  const relativePath = makeStorageRelativePath(safeName);
+
+  // Primary: DigitalOcean Spaces (private object storage)
+  if (isSpacesConfigured()) {
+    const client = getSpacesClient();
+    const { PutObjectCommand } = getSpacesSdk();
+    const storageKey = makeSpacesObjectKey(relativePath);
+
+    await client.send(
+      new PutObjectCommand({
+        Bucket: env.doSpacesBucket,
+        Key: storageKey,
+        Body: buffer,
+        ContentType: safeMime,
+        ACL: 'private',
+        Metadata: {
+          filename: encodeURIComponent(safeName).slice(0, 500),
+        },
+      })
+    );
+
+    return {
+      filename: safeName,
+      contentType: safeMime,
+      size: buffer.length,
+      storageProvider: 'spaces',
+      storageKey,
+      storagePath: '',
+      contentBase64: '',
+      cid: safeCid,
+      isInline: Boolean(isInline && safeCid),
+    };
+  }
+
+  // Fallback: Local VPS disk
+  const fullPath = resolveSafeStoragePath(relativePath);
   if (!fullPath) {
     const err = new Error('Invalid attachment storage path');
     err.status = 500;
@@ -152,7 +251,9 @@ async function saveAttachmentBuffer({
     filename: safeName,
     contentType: safeMime,
     size: buffer.length,
-    storagePath,
+    storageProvider: 'local',
+    storageKey: '',
+    storagePath: relativePath,
     contentBase64: '',
     cid: safeCid,
     isInline: Boolean(isInline && safeCid),
@@ -160,10 +261,32 @@ async function saveAttachmentBuffer({
 }
 
 /**
- * Reads an attachment Buffer either from VPS disk (storagePath) or legacy MongoDB base64.
+ * Reads an attachment Buffer from DigitalOcean Spaces, local VPS disk, or legacy MongoDB base64.
  */
 async function readAttachmentBuffer(attachment) {
   if (!attachment) return null;
+
+  if (attachment.storageKey && isSpacesConfigured()) {
+    const client = getSpacesClient();
+    const { GetObjectCommand } = getSpacesSdk();
+    try {
+      const response = await client.send(
+        new GetObjectCommand({
+          Bucket: env.doSpacesBucket,
+          Key: attachment.storageKey,
+        })
+      );
+      if (!response?.Body) return null;
+      const bytes = await response.Body.transformToByteArray();
+      return Buffer.from(bytes);
+    } catch (err) {
+      if (err.name === 'NoSuchKey' || err.$metadata?.httpStatusCode === 404) {
+        return null;
+      }
+      throw err;
+    }
+  }
+
   if (attachment.storagePath) {
     const fullPath = resolveSafeStoragePath(attachment.storagePath);
     if (!fullPath) return null;
@@ -174,41 +297,114 @@ async function readAttachmentBuffer(attachment) {
       throw err;
     }
   }
+
   if (attachment.contentBase64) {
     return Buffer.from(attachment.contentBase64, 'base64');
   }
+
   return null;
 }
 
 /**
- * Removes a single attachment file from disk (ignores missing files).
+ * Removes a single attachment file from DigitalOcean Spaces or local VPS disk.
  */
-async function deleteAttachmentFile(storagePath) {
-  if (!storagePath) return;
-  const fullPath = resolveSafeStoragePath(storagePath);
-  if (!fullPath) return;
-  try {
-    await fsp.unlink(fullPath);
-  } catch (err) {
-    if (err.code !== 'ENOENT') {
-      console.warn('[Attachments] Failed to remove file:', fullPath, err.message);
+async function deleteAttachmentFile(target) {
+  if (!target) return;
+
+  // Accept either string (legacy local storagePath or Spaces key) or attachment ref object
+  const storageKey =
+    typeof target === 'object' ? target.storageKey || '' : '';
+  const storagePath =
+    typeof target === 'object' ? target.storagePath || '' : String(target || '');
+
+  if (storageKey && isSpacesConfigured()) {
+    try {
+      const client = getSpacesClient();
+      const { DeleteObjectCommand } = getSpacesSdk();
+      await client.send(
+        new DeleteObjectCommand({
+          Bucket: env.doSpacesBucket,
+          Key: storageKey,
+        })
+      );
+    } catch (err) {
+      console.warn('[Attachments] Failed to delete Spaces object:', storageKey, err.message);
+    }
+  }
+
+  if (storagePath) {
+    const fullPath = resolveSafeStoragePath(storagePath);
+    if (!fullPath) return;
+    try {
+      await fsp.unlink(fullPath);
+    } catch (err) {
+      if (err.code !== 'ENOENT') {
+        console.warn('[Attachments] Failed to remove local file:', fullPath, err.message);
+      }
     }
   }
 }
 
 /**
- * Removes all disk-stored attachment files for an array of email docs.
+ * Removes all stored attachment files (Spaces + local disk) for an array of email docs.
  */
 async function deleteEmailAttachmentFiles(emailDocs = []) {
-  const paths = [];
+  const targets = [];
   for (const doc of emailDocs) {
     if (!Array.isArray(doc?.attachments)) continue;
     for (const att of doc.attachments) {
-      if (att?.storagePath) paths.push(att.storagePath);
+      if (att?.storageKey || att?.storagePath) {
+        targets.push({
+          storageKey: att.storageKey || '',
+          storagePath: att.storagePath || '',
+        });
+      }
     }
   }
-  if (!paths.length) return;
-  await Promise.allSettled(paths.map((p) => deleteAttachmentFile(p)));
+  if (!targets.length) return;
+  await Promise.allSettled(targets.map((t) => deleteAttachmentFile(t)));
+}
+
+/**
+ * Removes attachment files for deleted email docs ONLY if no other email doc still references them.
+ * Must be called AFTER the email docs have been deleted from MongoDB.
+ */
+async function deleteUnreferencedAttachmentFiles(emailDocs = []) {
+  const uniqueMap = new Map();
+  for (const doc of emailDocs) {
+    if (!Array.isArray(doc?.attachments)) continue;
+    for (const att of doc.attachments) {
+      const storageKey = att?.storageKey || '';
+      const storagePath = att?.storagePath || '';
+      if (!storageKey && !storagePath) continue;
+      uniqueMap.set(`${storageKey}|${storagePath}`, { storageKey, storagePath });
+    }
+  }
+  const candidates = [...uniqueMap.values()];
+  if (!candidates.length) return;
+
+  const keys = candidates.map((c) => c.storageKey).filter(Boolean);
+  const paths = candidates.map((c) => c.storagePath).filter(Boolean);
+
+  const Email = require('./email.model');
+  const [stillUsedKeys, stillUsedPaths] = await Promise.all([
+    keys.length
+      ? Email.distinct('attachments.storageKey', { 'attachments.storageKey': { $in: keys } })
+      : [],
+    paths.length
+      ? Email.distinct('attachments.storagePath', { 'attachments.storagePath': { $in: paths } })
+      : [],
+  ]);
+
+  const usedKeySet = new Set(stillUsedKeys);
+  const usedPathSet = new Set(stillUsedPaths);
+  const deletable = candidates.filter(
+    (c) =>
+      (!c.storageKey || !usedKeySet.has(c.storageKey)) &&
+      (!c.storagePath || !usedPathSet.has(c.storagePath))
+  );
+  if (!deletable.length) return;
+  await Promise.allSettled(deletable.map((t) => deleteAttachmentFile(t)));
 }
 
 /**
@@ -231,7 +427,6 @@ function parseBase64AttachmentInput(rawItem = {}) {
     throw err;
   }
 
-  // Strip optional data URL prefix safely
   const commaIdx = rawBase64.startsWith('data:') ? rawBase64.indexOf(',') : -1;
   const cleanBase64 = commaIdx !== -1 ? rawBase64.slice(commaIdx + 1) : rawBase64;
   const buffer = Buffer.from(cleanBase64, 'base64');
@@ -272,6 +467,9 @@ async function buildNodemailerAttachments(attachmentDocs = []) {
 module.exports = {
   ATTACHMENTS_ROOT,
   INLINE_IMAGE_TYPES,
+  isSpacesConfigured,
+  getMissingSpacesVars,
+  logStorageStatus,
   formatBytes,
   sanitizeFilename,
   sanitizeCid,
@@ -281,6 +479,7 @@ module.exports = {
   readAttachmentBuffer,
   deleteAttachmentFile,
   deleteEmailAttachmentFiles,
+  deleteUnreferencedAttachmentFiles,
   parseBase64AttachmentInput,
   buildNodemailerAttachments,
 };

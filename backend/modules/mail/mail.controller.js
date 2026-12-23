@@ -19,7 +19,7 @@ const {
   saveAttachmentBuffer,
   readAttachmentBuffer,
   deleteAttachmentFile,
-  deleteEmailAttachmentFiles,
+  deleteUnreferencedAttachmentFiles,
   parseBase64AttachmentInput,
   buildNodemailerAttachments,
 } = require('./attachment.storage');
@@ -107,13 +107,16 @@ async function prepareEmailAttachments({
       : null;
 
   const keptAttachments = [];
-  const removedStoragePaths = [];
+  const removedStorageRefs = [];
 
   for (const att of existingList) {
     if (!keepSet || keepSet.has(String(att._id))) {
       keptAttachments.push(typeof att.toObject === 'function' ? att.toObject() : { ...att });
-    } else if (att.storagePath) {
-      removedStoragePaths.push(att.storagePath);
+    } else if (att.storageKey || att.storagePath) {
+      removedStorageRefs.push({
+        storageKey: att.storageKey || '',
+        storagePath: att.storagePath || '',
+      });
     }
   }
 
@@ -158,14 +161,20 @@ async function prepareEmailAttachments({
     }
   } catch (err) {
     // Roll back any files saved earlier in this request
-    await Promise.allSettled(savedNew.map((a) => deleteAttachmentFile(a.storagePath)));
+    await Promise.allSettled(
+      savedNew.map((a) =>
+        deleteAttachmentFile({ storageKey: a.storageKey || '', storagePath: a.storagePath || '' })
+      )
+    );
     throw err;
   }
 
   return {
     attachments: [...keptAttachments, ...savedNew],
-    savedNewStoragePaths: savedNew.map((a) => a.storagePath).filter(Boolean),
-    removedStoragePaths,
+    savedNewStoragePaths: savedNew
+      .filter((a) => a.storageKey || a.storagePath)
+      .map((a) => ({ storageKey: a.storageKey || '', storagePath: a.storagePath || '' })),
+    removedStoragePaths: removedStorageRefs,
   };
 }
 
@@ -223,7 +232,7 @@ async function getEmails(req, res, next) {
       mailboxBuckets,
     ] = await Promise.all([
       Email.find(filter)
-        .select('-html -text -attachments.contentBase64 -attachments.storagePath')
+        .select('-html -text -attachments.contentBase64 -attachments.storagePath -attachments.storageKey')
         .sort({ date: -1, createdAt: -1 })
         .skip(skip)
         .limit(limitNum)
@@ -674,7 +683,7 @@ async function deleteEmail(req, res, next) {
       return res.status(404).json({ message: 'Email not found' });
     }
 
-    await deleteEmailAttachmentFiles([deleted]);
+    await deleteUnreferencedAttachmentFiles([deleted]);
 
     return res.json({ message: 'Email permanently deleted' });
   } catch (err) {
