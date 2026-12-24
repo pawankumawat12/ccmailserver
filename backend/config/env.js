@@ -115,6 +115,7 @@ const env = Object.freeze({
 
   mailDomain,
   primaryDomain,
+  systemFromEmail: toStr(process.env.SYSTEM_FROM_EMAIL).toLowerCase(),
   serverPublicIp: toStr(process.env.SERVER_PUBLIC_IP),
   strictLocalDomains: toBool(process.env.STRICT_LOCAL_DOMAINS, false),
 

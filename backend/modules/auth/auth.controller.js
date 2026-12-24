@@ -1,7 +1,11 @@
+const crypto = require('crypto');
 const mongoose = require('mongoose');
 const User = require('./auth.model');
 const Mailbox = require('../domains/mailbox.model');
+const Domain = require('../domains/domain.model');
 const RefreshToken = require('./refreshToken.model');
+const PasswordResetToken = require('./passwordResetToken.model');
+const { sendDirectEmail } = require('../smtp/outbound.service');
 const env = require('../../config/env');
 const { getWorkspaceOwnerId } = require('../../utils/authMiddleware');
 const {
@@ -42,6 +46,7 @@ function serializeUser(user) {
     role: ['super_admin', 'admin', 'hrm'].includes(user.role) ? user.role : 'user',
     isActive: user.isActive !== false,
     mailboxAddress: user.mailboxAddress || '',
+    recoveryEmail: user.recoveryEmail || '',
     mustChangePassword: Boolean(user.mustChangePassword),
     catchAllDomains: user.catchAllDomains,
     theme: user.theme || 'default',
@@ -169,7 +174,14 @@ async function logout(req, res, next) {
 
 async function changePassword(req, res, next) {
   try {
-    const { currentPassword, newPassword, displayName, name } = req.body || {};
+    const {
+      currentPassword,
+      newPassword,
+      displayName,
+      name,
+      recoveryEmail,
+      personalEmail,
+    } = req.body || {};
     if (!newPassword) {
       return res.status(400).json({ message: 'New password is required' });
     }
@@ -189,15 +201,46 @@ async function changePassword(req, res, next) {
     }
 
     const rawDisplayName = String(displayName ?? name ?? '').trim();
+    const rawRecoveryEmail = String(recoveryEmail ?? personalEmail ?? '')
+      .trim()
+      .toLowerCase();
+
     if (user.mustChangePassword) {
       if (!rawDisplayName || rawDisplayName.length > 80) {
         return res.status(400).json({
           message: 'Display name is required (max 80 characters)',
         });
       }
-    } else if (rawDisplayName && rawDisplayName.length > 80) {
+      if (!rawRecoveryEmail || rawRecoveryEmail.length > 254 || !EMAIL_REGEX.test(rawRecoveryEmail)) {
+        return res.status(400).json({
+          message: 'A valid personal email ID is required for password recovery',
+        });
+      }
+    } else {
+      if (rawDisplayName && rawDisplayName.length > 80) {
+        return res.status(400).json({
+          message: 'Display name must be 80 characters or fewer',
+        });
+      }
+      if (!user.recoveryEmail && !rawRecoveryEmail) {
+        return res.status(400).json({
+          message: 'A valid personal email ID is required for password recovery',
+        });
+      }
+      if (rawRecoveryEmail && (rawRecoveryEmail.length > 254 || !EMAIL_REGEX.test(rawRecoveryEmail))) {
+        return res.status(400).json({
+          message: 'Enter a valid personal recovery email address',
+        });
+      }
+    }
+
+    if (
+      rawRecoveryEmail &&
+      (rawRecoveryEmail === user.email ||
+        (user.mailboxAddress && rawRecoveryEmail === user.mailboxAddress))
+    ) {
       return res.status(400).json({
-        message: 'Display name must be 80 characters or fewer',
+        message: 'Personal recovery email must be different from your mailbox email',
       });
     }
 
@@ -217,6 +260,9 @@ async function changePassword(req, res, next) {
     if (rawDisplayName) {
       user.name = rawDisplayName;
     }
+    if (rawRecoveryEmail) {
+      user.recoveryEmail = rawRecoveryEmail;
+    }
     user.password = String(newPassword);
     user.mustChangePassword = false;
     user.tokenVersion = (user.tokenVersion || 0) + 1;
@@ -235,6 +281,255 @@ async function changePassword(req, res, next) {
     return res.json({
       message: 'Account setup completed successfully',
       ...session,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+const RESET_TOKEN_TTL_MS = 30 * 60 * 1000;
+const GENERIC_FORGOT_MESSAGE =
+  'If an account with that email exists and has a personal recovery email on file, a password reset link has been sent. Please check your inbox and spam folder.';
+
+function maskEmailAddress(addr = '') {
+  const [local, domain] = String(addr || '').split('@');
+  if (!local || !domain) return '';
+  if (local.length <= 2) return `${local[0]}*@${domain}`;
+  return `${local.slice(0, 2)}${'*'.repeat(Math.min(6, local.length - 2))}@${domain}`;
+}
+
+function escapeHtmlBasic(str = '') {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+async function forgotPassword(req, res, next) {
+  try {
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    if (!email || !EMAIL_REGEX.test(email)) {
+      return res.status(400).json({ message: 'Enter a valid email address' });
+    }
+
+    const user = await User.findOne({ email, isActive: { $ne: false } }).select(
+      '_id name email role mailboxAddress recoveryEmail'
+    );
+
+    if (!user || user.role === 'super_admin' || !user.recoveryEmail) {
+      return res.json({ message: GENERIC_FORGOT_MESSAGE });
+    }
+
+    await PasswordResetToken.updateMany(
+      { userId: user._id, usedAt: null },
+      { $set: { usedAt: new Date() } }
+    );
+
+    const rawToken = crypto.randomBytes(32).toString('hex');
+    const tokenHash = hashToken(rawToken);
+    const expiresAt = new Date(Date.now() + RESET_TOKEN_TTL_MS);
+
+    await PasswordResetToken.create({
+      userId: user._id,
+      tokenHash,
+      requestIp: String(req.ip || req.headers['x-forwarded-for'] || '').slice(0, 100),
+      expiresAt,
+    });
+
+    const resetBase = String(env.clientUrl || 'http://localhost:3000').replace(/\/+$/, '');
+    const resetLink = `${resetBase}/reset-password?token=${encodeURIComponent(rawToken)}`;
+
+    const userDomain = user.email.split('@')[1] || '';
+    let domainDoc = await Domain.findOne({ domain: env.primaryDomain });
+    if (!domainDoc && userDomain) {
+      domainDoc = await Domain.findOne({ domain: userDomain });
+    }
+    if (!domainDoc) {
+      domainDoc = await Domain.findOne().sort({ createdAt: 1 });
+    }
+    const fromDomain = domainDoc?.domain || env.primaryDomain;
+    const fromAddress = env.systemFromEmail || `cc@${fromDomain}`;
+    const safeName = escapeHtmlBasic(user.name || user.email);
+    const safeAccountEmail = escapeHtmlBasic(user.email);
+    const safeResetLink = escapeHtmlBasic(resetLink);
+
+    const subject = 'Reset your CC Mail Server password';
+    const text = [
+      `Hi ${user.name || user.email},`,
+      '',
+      `We received a request to reset the password for your CC Mail Server account (${user.email}).`,
+      '',
+      'Open the link below within 30 minutes to set a new password:',
+      resetLink,
+      '',
+      'If you did not request this, you can safely ignore this email.',
+      '',
+      '— CC Mail Server',
+    ].join('\n');
+
+    const html = `
+      <div style="font-family:Arial,Helvetica,sans-serif;max-width:560px;margin:0 auto;padding:24px;color:#1f1f1f;background:#ffffff;border:1px solid #e0e3eb;border-radius:16px;">
+        <h2 style="margin:0 0 12px;font-size:20px;color:#0b57d0;">Reset your password</h2>
+        <p style="margin:0 0 12px;font-size:14px;line-height:1.5;">Hi <strong>${safeName}</strong>,</p>
+        <p style="margin:0 0 16px;font-size:14px;line-height:1.5;">
+          We received a request to reset the password for your CC Mail Server account (<strong>${safeAccountEmail}</strong>).
+        </p>
+        <p style="margin:0 0 20px;">
+          <a href="${safeResetLink}" style="display:inline-block;padding:11px 24px;background:#0b57d0;color:#ffffff;text-decoration:none;border-radius:999px;font-size:14px;font-weight:600;">
+            Reset Password
+          </a>
+        </p>
+        <p style="margin:0 0 12px;font-size:12px;color:#5f6368;line-height:1.5;word-break:break-all;">
+          This link expires in <strong>30 minutes</strong>. If the button does not work, copy and paste this URL into your browser:<br/>
+          <a href="${safeResetLink}" style="color:#0b57d0;">${safeResetLink}</a>
+        </p>
+        <hr style="border:none;border-top:1px solid #eceff1;margin:20px 0 12px;" />
+        <p style="margin:0;font-size:12px;color:#5f6368;">
+          If you did not request a password reset, you can safely ignore this email — your password will remain unchanged.
+        </p>
+      </div>
+    `;
+
+    try {
+      const delivery = await sendDirectEmail({
+        domainDoc,
+        fromName: 'CC Mail Server',
+        fromAddress,
+        toList: [user.recoveryEmail],
+        subject,
+        text,
+        html,
+      });
+      if (delivery.deliveryStatus === 'failed') {
+        console.warn(
+          `[Auth] Password reset email failed for ${user.email} -> ${maskEmailAddress(
+            user.recoveryEmail
+          )}: ${delivery.deliveryError || 'unknown error'}`
+        );
+      } else {
+        console.log(
+          `[Auth] Password reset email (${delivery.deliveryStatus}) sent for ${user.email} -> ${maskEmailAddress(
+            user.recoveryEmail
+          )}`
+        );
+      }
+    } catch (sendErr) {
+      console.error('[Auth] Failed to dispatch password reset email:', sendErr.message);
+    }
+
+    return res.json({ message: GENERIC_FORGOT_MESSAGE });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function verifyResetToken(req, res, next) {
+  try {
+    const rawToken = String(req.query?.token || '').trim();
+    if (!rawToken || rawToken.length < 20) {
+      return res.status(400).json({
+        valid: false,
+        message: 'This password reset link is invalid or has expired.',
+      });
+    }
+
+    const record = await PasswordResetToken.findOne({
+      tokenHash: hashToken(rawToken),
+      usedAt: null,
+      expiresAt: { $gt: new Date() },
+    }).lean();
+
+    if (!record) {
+      return res.status(400).json({
+        valid: false,
+        message: 'This password reset link is invalid or has expired.',
+      });
+    }
+
+    const user = await User.findOne({
+      _id: record.userId,
+      isActive: { $ne: false },
+      role: { $ne: 'super_admin' },
+    })
+      .select('email')
+      .lean();
+
+    if (!user) {
+      return res.status(400).json({
+        valid: false,
+        message: 'This password reset link is invalid or has expired.',
+      });
+    }
+
+    return res.json({
+      valid: true,
+      email: maskEmailAddress(user.email),
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function resetPassword(req, res, next) {
+  try {
+    const rawToken = String(req.body?.token || '').trim();
+    const newPassword = req.body?.newPassword;
+
+    if (!rawToken || rawToken.length < 20) {
+      return res.status(400).json({
+        message: 'This password reset link is invalid or has expired.',
+      });
+    }
+
+    const passwordErr = validatePassword(newPassword, 'New password');
+    if (passwordErr) {
+      return res.status(400).json({ message: passwordErr });
+    }
+
+    const consumed = await PasswordResetToken.findOneAndUpdate(
+      {
+        tokenHash: hashToken(rawToken),
+        usedAt: null,
+        expiresAt: { $gt: new Date() },
+      },
+      { $set: { usedAt: new Date() } }
+    );
+
+    if (!consumed) {
+      return res.status(400).json({
+        message: 'This password reset link is invalid or has expired.',
+      });
+    }
+
+    const user = await User.findOne({
+      _id: consumed.userId,
+      isActive: { $ne: false },
+      role: { $ne: 'super_admin' },
+    });
+
+    if (!user) {
+      return res.status(400).json({
+        message: 'This password reset link is invalid or has expired.',
+      });
+    }
+
+    user.password = String(newPassword);
+    user.mustChangePassword = false;
+    user.tokenVersion = (user.tokenVersion || 0) + 1;
+    await user.save();
+
+    await Promise.all([
+      PasswordResetToken.updateMany(
+        { userId: user._id, usedAt: null },
+        { $set: { usedAt: new Date() } }
+      ),
+      revokeUserRefreshTokens(user._id),
+    ]);
+
+    return res.json({
+      message: 'Password reset successfully. You can now sign in with your new password.',
     });
   } catch (err) {
     next(err);
@@ -768,6 +1063,9 @@ module.exports = {
   refresh,
   logout,
   changePassword,
+  forgotPassword,
+  verifyResetToken,
+  resetPassword,
   getMe,
   updateTheme,
   listAdmins,

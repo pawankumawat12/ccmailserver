@@ -50,6 +50,9 @@ const NO_RETRY_PATHS = new Set([
   '/api/auth/refresh',
   '/api/auth/logout',
   '/api/auth/change-password',
+  '/api/auth/forgot-password',
+  '/api/auth/reset-password',
+  '/api/auth/reset-password/verify',
 ]);
 
 function extractErrorMessage(res, rawText = '', parsedData = {}) {
@@ -170,6 +173,12 @@ export const authApi = {
     }
     return data;
   },
+  forgotPassword: (email) =>
+    apiRequest('/api/auth/forgot-password', { method: 'POST', body: JSON.stringify({ email }) }, false),
+  verifyResetToken: (token) =>
+    apiRequest(`/api/auth/reset-password/verify?token=${encodeURIComponent(token || '')}`, {}, false),
+  resetPassword: (payload) =>
+    apiRequest('/api/auth/reset-password', { method: 'POST', body: JSON.stringify(payload) }, false),
 };
 
 export const appPasswordsApi = {

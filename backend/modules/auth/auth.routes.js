@@ -5,6 +5,9 @@ const {
   refresh,
   logout,
   changePassword,
+  forgotPassword,
+  verifyResetToken,
+  resetPassword,
   getMe,
   updateTheme,
   listAdmins,
@@ -33,9 +36,20 @@ const authLimiter = rateLimit({
   message: { message: 'Too many authentication attempts. Please try again later.' },
 });
 
+const passwordResetLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { message: 'Too many password reset attempts. Please try again later.' },
+});
+
 router.post('/login', authLimiter, login);
 router.post('/refresh', authLimiter, refresh);
 router.post('/logout', logout);
+router.post('/forgot-password', passwordResetLimiter, forgotPassword);
+router.get('/reset-password/verify', passwordResetLimiter, verifyResetToken);
+router.post('/reset-password', passwordResetLimiter, resetPassword);
 router.post('/change-password', authLimiter, protect, changePassword);
 router.get('/me', protect, getMe);
 router.patch('/theme', protect, updateTheme);

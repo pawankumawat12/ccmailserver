@@ -46,6 +46,12 @@ const userSchema = new mongoose.Schema(
       trim: true,
       default: '',
     },
+    recoveryEmail: {
+      type: String,
+      lowercase: true,
+      trim: true,
+      default: '',
+    },
     isActive: {
       type: Boolean,
       default: true,

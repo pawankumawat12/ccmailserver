@@ -1974,6 +1974,7 @@ export default function GmailStyleMailPage() {
           isOpen={Boolean(user?.mustChangePassword) || showChangePassword}
           onClose={() => setShowChangePassword(false)}
           userEmail={user.email}
+          initialRecoveryEmail={user?.recoveryEmail || ''}
           forced={Boolean(user?.mustChangePassword)}
           requireCurrentPassword={!user?.mustChangePassword}
           onSuccess={(updatedUser) => {

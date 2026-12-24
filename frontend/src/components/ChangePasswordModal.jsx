@@ -8,10 +8,12 @@ export function ChangePasswordModal({
   isOpen,
   onClose,
   userEmail,
+  initialRecoveryEmail = '',
   forced = false,
   requireCurrentPassword = true,
   onSuccess,
 }) {
+  const [recoveryEmail, setRecoveryEmail] = useState(initialRecoveryEmail || '');
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -24,6 +26,7 @@ export function ChangePasswordModal({
 
   useEffect(() => {
     if (!isOpen) return;
+    setRecoveryEmail(initialRecoveryEmail || '');
     setCurrentPassword('');
     setNewPassword('');
     setConfirmPassword('');
@@ -32,7 +35,7 @@ export function ChangePasswordModal({
     setShowConfirmPassword(false);
     setError('');
     setSuccess('');
-  }, [isOpen]);
+  }, [isOpen, initialRecoveryEmail]);
 
   if (!isOpen) return null;
 
@@ -41,6 +44,20 @@ export function ChangePasswordModal({
     setError('');
     setSuccess('');
 
+    const cleanRecovery = recoveryEmail.trim().toLowerCase();
+    const recoveryRequired = forced || !String(initialRecoveryEmail || '').trim();
+    if (recoveryRequired && (!cleanRecovery || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanRecovery))) {
+      setError('Please enter a valid personal recovery email ID.');
+      return;
+    }
+    if (cleanRecovery && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanRecovery)) {
+      setError('Please enter a valid personal recovery email ID.');
+      return;
+    }
+    if (cleanRecovery && userEmail && cleanRecovery === String(userEmail).trim().toLowerCase()) {
+      setError('Personal recovery email must be different from your mailbox email.');
+      return;
+    }
     if (newPassword.length < 6) {
       setError('New password must be at least 6 characters.');
       return;
@@ -55,6 +72,7 @@ export function ChangePasswordModal({
       const payload = requireCurrentPassword
         ? { currentPassword, newPassword }
         : { newPassword };
+      if (cleanRecovery) payload.recoveryEmail = cleanRecovery;
       const res = await authApi.changePassword(payload);
       setSuccess(res.message || 'Password updated.');
       setCurrentPassword('');
@@ -124,6 +142,29 @@ export function ChangePasswordModal({
               <span>{success}</span>
             </div>
           )}
+
+          <div>
+            <label className="mb-1 block text-xs font-medium text-[#444746]">
+              Personal Email ID (for password recovery){' '}
+              {forced || !String(initialRecoveryEmail || '').trim() ? (
+                <span className="text-[#c5221f]">*</span>
+              ) : (
+                '(optional)'
+              )}
+            </label>
+            <input
+              type="email"
+              required={forced || !String(initialRecoveryEmail || '').trim()}
+              maxLength={254}
+              value={recoveryEmail}
+              onChange={(e) => setRecoveryEmail(e.target.value)}
+              className="w-full rounded-xl border border-[#dadce0] bg-[#f8fafd] px-3 py-2 text-sm text-[#1f1f1f] outline-none focus:border-[#0b57d0]"
+              placeholder="you@gmail.com"
+            />
+            <p className="mt-1 text-[11px] text-[#5f6368]">
+              Password reset links will be sent to this personal email address.
+            </p>
+          </div>
 
           {requireCurrentPassword && (
             <div>
