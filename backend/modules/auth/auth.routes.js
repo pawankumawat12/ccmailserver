@@ -5,6 +5,7 @@ const {
   refresh,
   logout,
   changePassword,
+  updateRecoveryEmail,
   forgotPassword,
   verifyResetToken,
   resetPassword,
@@ -51,6 +52,7 @@ router.post('/forgot-password', passwordResetLimiter, forgotPassword);
 router.get('/reset-password/verify', passwordResetLimiter, verifyResetToken);
 router.post('/reset-password', passwordResetLimiter, resetPassword);
 router.post('/change-password', authLimiter, protect, changePassword);
+router.patch('/recovery-email', authLimiter, protect, updateRecoveryEmail);
 router.get('/me', protect, getMe);
 router.patch('/theme', protect, updateTheme);
 

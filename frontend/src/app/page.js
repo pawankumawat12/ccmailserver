@@ -69,6 +69,10 @@ const ChangePasswordModal = dynamic(
   () => import('@/components/ChangePasswordModal').then((m) => m.ChangePasswordModal),
   { ssr: false }
 );
+const RecoveryEmailModal = dynamic(
+  () => import('@/components/RecoveryEmailModal').then((m) => m.RecoveryEmailModal),
+  { ssr: false }
+);
 const ThemePickerModal = dynamic(
   () => import('@/components/ThemePickerModal').then((m) => m.ThemePickerModal),
   { ssr: false }
@@ -1968,6 +1972,22 @@ export default function GmailStyleMailPage() {
           }}
         />
       )}
+
+      {Boolean(user) &&
+        user.role !== 'super_admin' &&
+        !user.mustChangePassword &&
+        !user.recoveryEmail && (
+          <RecoveryEmailModal
+            isOpen={true}
+            userEmail={user.email}
+            onSuccess={(updatedUser) => {
+              if (updatedUser) {
+                setUser(updatedUser);
+              }
+              showToast('Personal recovery email saved');
+            }}
+          />
+        )}
 
       {(Boolean(user?.mustChangePassword) || showChangePassword) && (
         <ChangePasswordModal

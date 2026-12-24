@@ -21,6 +21,7 @@ export function ChangePasswordModal({
   const [showNewPassword, setShowNewPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [sendingReset, setSendingReset] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
 
@@ -33,11 +34,30 @@ export function ChangePasswordModal({
     setShowCurrentPassword(false);
     setShowNewPassword(false);
     setShowConfirmPassword(false);
+    setSendingReset(false);
     setError('');
     setSuccess('');
   }, [isOpen, initialRecoveryEmail]);
 
   if (!isOpen) return null;
+
+  async function handleSendResetLink() {
+    if (!userEmail || sendingReset) return;
+    setError('');
+    setSuccess('');
+    setSendingReset(true);
+    try {
+      const res = await authApi.forgotPassword(userEmail);
+      setSuccess(
+        res.message ||
+          'Password reset link sent to your saved personal email. Please check your inbox and spam folder.'
+      );
+    } catch (err) {
+      setError(err.message || 'Could not send password reset link.');
+    } finally {
+      setSendingReset(false);
+    }
+  }
 
   async function handleSubmit(e) {
     e.preventDefault();
@@ -168,9 +188,19 @@ export function ChangePasswordModal({
 
           {requireCurrentPassword && (
             <div>
-              <label className="mb-1 block text-xs font-medium text-[#444746]">
-                Current Password
-              </label>
+              <div className="mb-1 flex items-center justify-between">
+                <label className="block text-xs font-medium text-[#444746]">
+                  Current Password
+                </label>
+                <button
+                  type="button"
+                  onClick={handleSendResetLink}
+                  disabled={sendingReset || saving}
+                  className="text-xs font-medium text-[#0b57d0] hover:underline disabled:opacity-50"
+                >
+                  {sendingReset ? 'Sending reset link...' : 'Forgot password?'}
+                </button>
+              </div>
               <div className="relative">
                 <input
                   type={showCurrentPassword ? 'text' : 'password'}

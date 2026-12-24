@@ -163,6 +163,11 @@ export const authApi = {
   me: () => apiRequest('/api/auth/me'),
   updateTheme: (theme) =>
     apiRequest('/api/auth/theme', { method: 'PATCH', body: JSON.stringify({ theme }) }),
+  updateRecoveryEmail: (recoveryEmail) =>
+    apiRequest('/api/auth/recovery-email', {
+      method: 'PATCH',
+      body: JSON.stringify({ recoveryEmail }),
+    }),
   changePassword: async (payload) => {
     const data = await apiRequest('/api/auth/change-password', {
       method: 'POST',

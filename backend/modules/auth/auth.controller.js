@@ -288,8 +288,6 @@ async function changePassword(req, res, next) {
 }
 
 const RESET_TOKEN_TTL_MS = 30 * 60 * 1000;
-const GENERIC_FORGOT_MESSAGE =
-  'If an account with that email exists and has a personal recovery email on file, a password reset link has been sent. Please check your inbox and spam folder.';
 
 function maskEmailAddress(addr = '') {
   const [local, domain] = String(addr || '').split('@');
@@ -307,6 +305,50 @@ function escapeHtmlBasic(str = '') {
     .replace(/'/g, '&#39;');
 }
 
+async function updateRecoveryEmail(req, res, next) {
+  try {
+    const rawRecoveryEmail = String(
+      req.body?.recoveryEmail ?? req.body?.personalEmail ?? ''
+    )
+      .trim()
+      .toLowerCase();
+
+    const user = await User.findById(req.user._id);
+    if (!user || user.isActive === false) {
+      return res.status(404).json({ message: 'User not found' });
+    }
+    if (user.role === 'super_admin') {
+      return res.status(403).json({
+        message: 'Super Admin credentials are managed via server .env configuration.',
+      });
+    }
+
+    if (!rawRecoveryEmail || rawRecoveryEmail.length > 254 || !EMAIL_REGEX.test(rawRecoveryEmail)) {
+      return res.status(400).json({
+        message: 'A valid personal email ID is required for password recovery',
+      });
+    }
+    if (
+      rawRecoveryEmail === user.email ||
+      (user.mailboxAddress && rawRecoveryEmail === user.mailboxAddress)
+    ) {
+      return res.status(400).json({
+        message: 'Personal recovery email must be different from your mailbox email',
+      });
+    }
+
+    user.recoveryEmail = rawRecoveryEmail;
+    await user.save();
+
+    return res.json({
+      message: 'Personal recovery email saved successfully.',
+      user: serializeUser(user),
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
 async function forgotPassword(req, res, next) {
   try {
     const email = String(req.body?.email || '').trim().toLowerCase();
@@ -318,8 +360,18 @@ async function forgotPassword(req, res, next) {
       '_id name email role mailboxAddress recoveryEmail'
     );
 
-    if (!user || user.role === 'super_admin' || !user.recoveryEmail) {
-      return res.json({ message: GENERIC_FORGOT_MESSAGE });
+    if (!user || user.role === 'super_admin') {
+      return res.status(404).json({
+        message: 'We could not find a resettable account with that email address. Please contact your Admin or HRM.',
+      });
+    }
+
+    if (!user.recoveryEmail) {
+      return res.status(400).json({
+        code: 'RECOVERY_EMAIL_MISSING',
+        message:
+          'No personal recovery email is saved for this account yet. Please contact your Admin or HRM to reset your password, and add your personal email on your next login.',
+      });
     }
 
     await PasswordResetToken.updateMany(
@@ -392,6 +444,8 @@ async function forgotPassword(req, res, next) {
       </div>
     `;
 
+    const maskedRecoveryEmail = maskEmailAddress(user.recoveryEmail);
+    let deliveryFailed = false;
     try {
       const delivery = await sendDirectEmail({
         domainDoc,
@@ -403,23 +457,33 @@ async function forgotPassword(req, res, next) {
         html,
       });
       if (delivery.deliveryStatus === 'failed') {
+        deliveryFailed = true;
         console.warn(
-          `[Auth] Password reset email failed for ${user.email} -> ${maskEmailAddress(
-            user.recoveryEmail
-          )}: ${delivery.deliveryError || 'unknown error'}`
+          `[Auth] Password reset email failed for ${user.email} -> ${maskedRecoveryEmail}: ${
+            delivery.deliveryError || 'unknown error'
+          }`
         );
       } else {
         console.log(
-          `[Auth] Password reset email (${delivery.deliveryStatus}) sent for ${user.email} -> ${maskEmailAddress(
-            user.recoveryEmail
-          )}`
+          `[Auth] Password reset email (${delivery.deliveryStatus}) sent for ${user.email} -> ${maskedRecoveryEmail}`
         );
       }
     } catch (sendErr) {
+      deliveryFailed = true;
       console.error('[Auth] Failed to dispatch password reset email:', sendErr.message);
     }
 
-    return res.json({ message: GENERIC_FORGOT_MESSAGE });
+    if (deliveryFailed) {
+      return res.status(502).json({
+        message: `Could not deliver the reset email to ${maskedRecoveryEmail} right now. Please try again shortly or contact your Admin.`,
+      });
+    }
+
+    return res.json({
+      sent: true,
+      maskedRecoveryEmail,
+      message: `Password reset link sent to your saved personal email (${maskedRecoveryEmail}). Please check your inbox and spam folder.`,
+    });
   } catch (err) {
     next(err);
   }
@@ -1063,6 +1127,7 @@ module.exports = {
   refresh,
   logout,
   changePassword,
+  updateRecoveryEmail,
   forgotPassword,
   verifyResetToken,
   resetPassword,

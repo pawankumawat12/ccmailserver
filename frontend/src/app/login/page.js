@@ -137,7 +137,7 @@ export default function LoginPage() {
       const res = await authApi.forgotPassword(cleanEmail);
       setForgotMessage(
         res.message ||
-          'If an account with that email exists and has a personal recovery email on file, a password reset link has been sent.'
+          'Password reset link sent to your saved personal email. Please check your inbox and spam folder.'
       );
     } catch (err) {
       setError(err.message);
