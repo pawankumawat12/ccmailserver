@@ -33,6 +33,7 @@ export function AdminManagerModal({ isOpen, onClose, onChanged }) {
   const [editName, setEditName] = useState('');
   const [editEmail, setEditEmail] = useState('');
   const [editPassword, setEditPassword] = useState('');
+  const [showEditPassword, setShowEditPassword] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState('');
 
   const loadAdmins = useCallback(async () => {
@@ -90,6 +91,7 @@ export function AdminManagerModal({ isOpen, onClose, onChanged }) {
     setEditName(admin.name || '');
     setEditEmail(admin.email || '');
     setEditPassword('');
+    setShowEditPassword(false);
     setConfirmDeleteId('');
     setError('');
     setStatusMessage('');
@@ -112,6 +114,7 @@ export function AdminManagerModal({ isOpen, onClose, onChanged }) {
       const res = await adminsApi.update(editingId, payload);
       setEditingId('');
       setEditPassword('');
+      setShowEditPassword(false);
       setStatusMessage(res.message || 'Admin updated.');
       await loadAdmins();
       onChanged?.();
@@ -389,18 +392,32 @@ export function AdminManagerModal({ isOpen, onClose, onChanged }) {
                             placeholder="Email"
                             className="min-w-0 w-full rounded-lg border border-[#dadce0] bg-white px-2.5 py-1.5 text-xs text-[#1f1f1f] outline-none focus:border-[#0b57d0]"
                           />
-                          <input
-                            type="password"
-                            minLength={6}
-                            value={editPassword}
-                            onChange={(e) => setEditPassword(e.target.value)}
-                            placeholder="New password (optional)"
-                            className="min-w-0 w-full rounded-lg border border-[#dadce0] bg-white px-2.5 py-1.5 text-xs text-[#1f1f1f] outline-none focus:border-[#0b57d0] sm:col-span-2 lg:col-span-1"
-                          />
+                          <div className="relative min-w-0 w-full sm:col-span-2 lg:col-span-1">
+                            <input
+                              type={showEditPassword ? 'text' : 'password'}
+                              minLength={6}
+                              value={editPassword}
+                              onChange={(e) => setEditPassword(e.target.value)}
+                              placeholder="New password (optional)"
+                              className="min-w-0 w-full rounded-lg border border-[#dadce0] bg-white py-1.5 pl-2.5 pr-8 text-xs text-[#1f1f1f] outline-none focus:border-[#0b57d0]"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setShowEditPassword((v) => !v)}
+                              className="absolute right-2 top-1/2 -translate-y-1/2 text-[#5f6368] hover:text-[#1f1f1f]"
+                              aria-label={showEditPassword ? 'Hide password' : 'Show password'}
+                              title={showEditPassword ? 'Hide password' : 'Show password'}
+                            >
+                              {showEditPassword ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                            </button>
+                          </div>
                           <div className="flex justify-end gap-2 sm:col-span-2 lg:col-span-3">
                             <button
                               type="button"
-                              onClick={() => setEditingId('')}
+                              onClick={() => {
+                                setEditingId('');
+                                setShowEditPassword(false);
+                              }}
                               className="rounded-full px-3 py-1.5 text-xs text-[#5f6368] hover:bg-[#eceff1]"
                             >
                               Cancel

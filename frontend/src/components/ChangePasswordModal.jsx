@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useEffect } from 'react';
-import { X, KeyRound, AlertCircle, CheckCircle2 } from 'lucide-react';
+import { X, KeyRound, AlertCircle, CheckCircle2, Eye, EyeOff } from 'lucide-react';
 import { authApi } from '@/lib/api';
 
 export function ChangePasswordModal({
@@ -15,6 +15,9 @@ export function ChangePasswordModal({
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [showCurrentPassword, setShowCurrentPassword] = useState(false);
+  const [showNewPassword, setShowNewPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
@@ -24,6 +27,9 @@ export function ChangePasswordModal({
     setCurrentPassword('');
     setNewPassword('');
     setConfirmPassword('');
+    setShowCurrentPassword(false);
+    setShowNewPassword(false);
+    setShowConfirmPassword(false);
     setError('');
     setSuccess('');
   }, [isOpen]);
@@ -54,6 +60,9 @@ export function ChangePasswordModal({
       setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');
+      setShowCurrentPassword(false);
+      setShowNewPassword(false);
+      setShowConfirmPassword(false);
       onSuccess?.(res.user);
       if (!forced) {
         setTimeout(() => {
@@ -121,14 +130,25 @@ export function ChangePasswordModal({
               <label className="mb-1 block text-xs font-medium text-[#444746]">
                 Current Password
               </label>
-              <input
-                type="password"
-                required
-                value={currentPassword}
-                onChange={(e) => setCurrentPassword(e.target.value)}
-                className="w-full rounded-xl border border-[#dadce0] bg-[#f8fafd] px-3 py-2 text-sm text-[#1f1f1f] outline-none focus:border-[#0b57d0]"
-                placeholder="Enter current password"
-              />
+              <div className="relative">
+                <input
+                  type={showCurrentPassword ? 'text' : 'password'}
+                  required
+                  value={currentPassword}
+                  onChange={(e) => setCurrentPassword(e.target.value)}
+                  className="w-full rounded-xl border border-[#dadce0] bg-[#f8fafd] py-2 pl-3 pr-10 text-sm text-[#1f1f1f] outline-none focus:border-[#0b57d0]"
+                  placeholder="Enter current password"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowCurrentPassword((v) => !v)}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-[#5f6368] hover:text-[#1f1f1f]"
+                  aria-label={showCurrentPassword ? 'Hide current password' : 'Show current password'}
+                  title={showCurrentPassword ? 'Hide password' : 'Show password'}
+                >
+                  {showCurrentPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
+              </div>
             </div>
           )}
 
@@ -136,30 +156,52 @@ export function ChangePasswordModal({
             <label className="mb-1 block text-xs font-medium text-[#444746]">
               New Password (min 6 chars)
             </label>
-            <input
-              type="password"
-              required
-              minLength={6}
-              value={newPassword}
-              onChange={(e) => setNewPassword(e.target.value)}
-              className="w-full rounded-xl border border-[#dadce0] bg-[#f8fafd] px-3 py-2 text-sm text-[#1f1f1f] outline-none focus:border-[#0b57d0]"
-              placeholder="Enter new password"
-            />
+            <div className="relative">
+              <input
+                type={showNewPassword ? 'text' : 'password'}
+                required
+                minLength={6}
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                className="w-full rounded-xl border border-[#dadce0] bg-[#f8fafd] py-2 pl-3 pr-10 text-sm text-[#1f1f1f] outline-none focus:border-[#0b57d0]"
+                placeholder="Enter new password"
+              />
+              <button
+                type="button"
+                onClick={() => setShowNewPassword((v) => !v)}
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-[#5f6368] hover:text-[#1f1f1f]"
+                aria-label={showNewPassword ? 'Hide new password' : 'Show new password'}
+                title={showNewPassword ? 'Hide password' : 'Show password'}
+              >
+                {showNewPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+              </button>
+            </div>
           </div>
 
           <div>
             <label className="mb-1 block text-xs font-medium text-[#444746]">
               Confirm New Password
             </label>
-            <input
-              type="password"
-              required
-              minLength={6}
-              value={confirmPassword}
-              onChange={(e) => setConfirmPassword(e.target.value)}
-              className="w-full rounded-xl border border-[#dadce0] bg-[#f8fafd] px-3 py-2 text-sm text-[#1f1f1f] outline-none focus:border-[#0b57d0]"
-              placeholder="Re-enter new password"
-            />
+            <div className="relative">
+              <input
+                type={showConfirmPassword ? 'text' : 'password'}
+                required
+                minLength={6}
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                className="w-full rounded-xl border border-[#dadce0] bg-[#f8fafd] py-2 pl-3 pr-10 text-sm text-[#1f1f1f] outline-none focus:border-[#0b57d0]"
+                placeholder="Re-enter new password"
+              />
+              <button
+                type="button"
+                onClick={() => setShowConfirmPassword((v) => !v)}
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-[#5f6368] hover:text-[#1f1f1f]"
+                aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
+                title={showConfirmPassword ? 'Hide password' : 'Show password'}
+              >
+                {showConfirmPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+              </button>
+            </div>
           </div>
 
           <div className="flex justify-end gap-2 pt-2">

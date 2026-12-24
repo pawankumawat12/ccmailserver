@@ -3,6 +3,10 @@ import './globals.css';
 export const metadata = {
   title: 'CC Mail Server',
   description: 'CC Mail Server — Standalone SMTP Mail Server & Webmail Workspace',
+  icons: {
+    icon: [{ url: '/favicon.svg', type: 'image/svg+xml' }],
+    shortcut: '/favicon.svg',
+  },
 };
 
 export default function RootLayout({ children }) {
