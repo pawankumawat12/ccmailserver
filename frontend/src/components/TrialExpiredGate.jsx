@@ -26,6 +26,7 @@ function formatPrice(amount, currency = 'INR') {
 export function TrialExpiredGate({ user, onLogout, onActivated }) {
   const isAdmin = user?.role === 'admin';
   const [plans, setPlans] = useState([]);
+  const [trialMonths, setTrialMonths] = useState(null);
   const [loading, setLoading] = useState(isAdmin);
   const [error, setError] = useState('');
   const [buyingPlanId, setBuyingPlanId] = useState('');
@@ -40,6 +41,9 @@ export function TrialExpiredGate({ user, onLogout, onActivated }) {
       .then((res) => {
         if (!active) return;
         setPlans(res.plans || []);
+        if (Number(res.trialDurationMonths) >= 1) {
+          setTrialMonths(Math.round(Number(res.trialDurationMonths)));
+        }
       })
       .catch((err) => {
         if (!active) return;
@@ -63,7 +67,11 @@ export function TrialExpiredGate({ user, onLogout, onActivated }) {
             <Lock className="h-6 w-6" />
           </div>
           <h1 className="text-xl font-semibold text-[#1f1f1f] sm:text-2xl">
-            {isAdmin ? 'Your 3-Month Free Trial Has Ended' : 'Workspace Access Paused'}
+            {isAdmin
+              ? trialMonths
+                ? `Your ${trialMonths}-Month Free Trial Has Ended`
+                : 'Your Free Trial Has Ended'
+              : 'Workspace Access Paused'}
           </h1>
           <p className="mt-2 max-w-xl text-sm text-[#444746]">
             {isAdmin
