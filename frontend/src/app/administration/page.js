@@ -10,7 +10,6 @@ import {
   MailPlus,
   CheckCircle2,
   Settings2,
-  HardDrive,
 } from 'lucide-react';
 import {
   authApi,
@@ -21,7 +20,6 @@ import {
 } from '@/lib/api';
 import { DomainManagerPanel } from '@/components/DomainManagerPanel';
 import { RoleAccountsPanel } from '@/components/RoleAccountsPanel';
-import { StorageSettingsPanel } from '@/components/StorageSettingsPanel';
 import { TrialExpiredGate } from '@/components/TrialExpiredGate';
 
 function isAdminRole(role) {
@@ -143,9 +141,6 @@ function AdministrationContent() {
     }
     if (isAdminRole(role)) {
       items.push({ id: 'hrm', label: 'HRM', icon: Users });
-    }
-    if (role === 'super_admin') {
-      items.push({ id: 'storage', label: 'Plans & Storage', icon: HardDrive });
     }
     return items;
   }, [user]);
@@ -295,10 +290,6 @@ function AdministrationContent() {
             onNotice={showNotice}
             onUnauthorized={handleUnauthorized}
           />
-        )}
-
-        {activeTab === 'storage' && user.role === 'super_admin' && (
-          <StorageSettingsPanel onNotice={showNotice} />
         )}
       </main>
 
