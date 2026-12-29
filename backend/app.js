@@ -9,20 +9,48 @@ const env = require('./config/env');
 const authRoutes = require('./modules/auth/auth.routes');
 const domainRoutes = require('./modules/domains/domain.routes');
 const mailRoutes = require('./modules/mail/mail.routes');
+const closedCircuitBillingRoutes = require('./modules/billing/closedCircuit.routes');
+const { handleClosedCircuitWebhook } = require('./modules/billing/closedCircuit.controller');
 
 const app = express();
 
+const corsOptions = {
+  origin(origin, callback) {
+    // Allow non-browser / server-to-server requests (e.g. webhooks, curl)
+    if (!origin) return callback(null, true);
+    const normalized = String(origin).trim().replace(/\/+$/, '');
+    if (env.allowedOrigins.includes(normalized)) {
+      return callback(null, true);
+    }
+    // In development only, allow localhost <-> 127.0.0.1 mismatches without CORS failures
+    if (
+      !env.isProduction &&
+      /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(normalized)
+    ) {
+      return callback(null, true);
+    }
+    return callback(null, false);
+  },
+  credentials: true,
+};
+
 app.set('trust proxy', 1);
-app.use(helmet());
 app.use(
-  cors({
-    origin: env.corsOrigin,
-    credentials: true,
+  helmet({
+    crossOriginResourcePolicy: { policy: 'cross-origin' },
   })
 );
+app.use(cors(corsOptions));
 app.use(cookieParser());
 app.use(morgan('dev'));
-const defaultJsonParser = express.json({ limit: '5mb' });
+const defaultJsonParser = express.json({
+  limit: '5mb',
+  verify: (req, _res, buf) => {
+    if (req.originalUrl && req.originalUrl.startsWith('/api/webhooks/razorpay')) {
+      req.rawBody = buf.toString('utf8');
+    }
+  },
+});
 app.use((req, res, next) => {
   if (
     (req.path === '/api/mail/send' && req.method === 'POST') ||
@@ -54,9 +82,12 @@ app.get('/api/health', (req, res) => {
   });
 });
 
+app.post('/api/webhooks/razorpay', handleClosedCircuitWebhook);
+
 app.use('/api/auth', authRoutes);
 app.use('/api/domains', domainRoutes);
 app.use('/api/mail', mailRoutes);
+app.use('/api/billing', closedCircuitBillingRoutes);
 
 app.use((req, res) => {
   res.status(404).json({ message: 'Route not found' });

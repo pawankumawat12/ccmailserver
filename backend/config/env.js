@@ -145,6 +145,15 @@ const env = Object.freeze({
   maxAttachmentFileBytes: toNum(process.env.MAX_ATTACHMENT_FILE_BYTES, 10 * 1024 * 1024),
   maxAttachmentTotalBytes: toNum(process.env.MAX_ATTACHMENT_TOTAL_BYTES, 20 * 1024 * 1024),
   maxAttachmentsPerEmail: toNum(process.env.MAX_ATTACHMENTS_PER_EMAIL, 10),
+  defaultMailboxQuotaGb: toNum(process.env.DEFAULT_MAILBOX_QUOTA_GB, 15),
+  defaultTrialMonths: toNum(process.env.DEFAULT_TRIAL_MONTHS, 3),
+
+  closedCircuitBillingUrl: toStr(
+    process.env.CLOSED_CIRCUIT_BILLING_URL,
+    'https://closedcircuit.in'
+  ).replace(/\/+$/, ''),
+  billingServiceSecret: toStr(process.env.BILLING_SERVICE_SECRET),
+
   allowExternalSmtp: toBool(process.env.ALLOW_EXTERNAL_SMTP, false),
   smtpSharedMxHost: toStr(process.env.SMTP_SHARED_MX_HOST).toLowerCase(),
   smtpHeloHost: toStr(process.env.SMTP_HELO_HOST).toLowerCase(),

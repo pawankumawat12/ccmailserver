@@ -15,6 +15,11 @@ const {
   verifyAppPasswordCredentials,
 } = require('../auth/appPassword.service');
 const { getWorkspaceOwnerId } = require('../../utils/authMiddleware');
+const {
+  calculateEmailSizeBytes,
+  checkMailboxQuota,
+  triggerStorageAlertAsync,
+} = require('../mail/storageQuota.service');
 const env = require('../../config/env');
 
 const MAX_SMTP_BYTES = env.smtpMaxBytes; // 35 MB default (fits 20 MB attachments in base64 MIME)
@@ -282,7 +287,37 @@ function startSmtpServer(io) {
             return finish();
           }
 
+          const incomingSizeBytes = calculateEmailSizeBytes(parsed);
+          const eligibleTargets = [];
           for (const target of targets) {
+            const quota = await checkMailboxQuota({
+              ownerAdminId: target.userId,
+              mailboxAddress: target.mailboxAddress,
+              deltaBytes: incomingSizeBytes,
+            });
+            if (quota.allowed) {
+              eligibleTargets.push(target);
+            } else {
+              triggerStorageAlertAsync({
+                ownerAdminId: target.userId,
+                mailboxAddress: target.mailboxAddress,
+              });
+              console.warn(
+                `[SMTP] Rejected incoming email for ${target.mailboxAddress}: ${
+                  quota.isBlocked ? 'workspace trial expired' : 'plan storage quota exceeded'
+                }`
+              );
+            }
+          }
+
+          if (eligibleTargets.length === 0) {
+            await deleteEmailAttachmentFiles([parsed]);
+            const quotaErr = new Error('5.2.2 Mailbox full / storage quota exceeded');
+            quotaErr.responseCode = 552;
+            return finish(quotaErr);
+          }
+
+          for (const target of eligibleTargets) {
             const saved = await Email.create({
               userId: target.userId,
               domain: target.domain,
@@ -297,12 +332,17 @@ function startSmtpServer(io) {
               text: parsed.text,
               html: parsed.html,
               attachments: parsed.attachments,
+              sizeBytes: incomingSizeBytes,
               folder: 'inbox',
               deliveryStatus: 'received',
               isRead: false,
               date: parsed.date,
             });
             savedAny = true;
+            triggerStorageAlertAsync({
+              ownerAdminId: target.userId,
+              mailboxAddress: target.mailboxAddress,
+            });
 
             if (io) {
               const payload = {
@@ -505,7 +545,6 @@ function startSmtpSubmissionServer(io) {
             authCtx.user?.name ||
             senderEmail.split('@')[0];
 
-          const nodemailerAttachments = await buildNodemailerAttachments(parsed.attachments || []);
           const mailHtml =
             parsed.html ||
             (parsed.text
@@ -515,6 +554,31 @@ function startSmtpSubmissionServer(io) {
                   .replace(/>/g, '&gt;')
                   .replace(/\n/g, '<br/>')}</p>`
               : '');
+
+          const sentSizeBytes = calculateEmailSizeBytes({
+            subject: parsed.subject || '(No Subject)',
+            text: parsed.text || '',
+            html: mailHtml,
+            attachments: parsed.attachments || [],
+          });
+          const senderQuota = await checkMailboxQuota({
+            ownerAdminId,
+            mailboxAddress: senderEmail,
+            deltaBytes: sentSizeBytes,
+          });
+          if (!senderQuota.allowed) {
+            triggerStorageAlertAsync({ ownerAdminId, mailboxAddress: senderEmail });
+            await deleteEmailAttachmentFiles([parsed]);
+            const quotaErr = new Error(
+              senderQuota.isBlocked
+                ? '5.2.2 Workspace 3-month free trial expired. Activate a storage plan to continue.'
+                : '5.2.2 Workspace storage plan limit exceeded. Upgrade your plan or delete old emails.'
+            );
+            quotaErr.responseCode = 552;
+            return finish(quotaErr);
+          }
+
+          const nodemailerAttachments = await buildNodemailerAttachments(parsed.attachments || []);
 
           const result = await sendDirectEmail({
             domainDoc: ownedDomain,
@@ -555,6 +619,7 @@ function startSmtpSubmissionServer(io) {
             text: parsed.text || '',
             html: mailHtml,
             attachments: parsed.attachments || [],
+            sizeBytes: sentSizeBytes,
             folder: 'sent',
             deliveryStatus: result.deliveryStatus,
             deliveryError: result.deliveryError,
@@ -562,6 +627,7 @@ function startSmtpSubmissionServer(io) {
             date: new Date(),
           });
           savedToDb = true;
+          triggerStorageAlertAsync({ ownerAdminId, mailboxAddress: senderEmail });
 
           if (result.deliveryStatus === 'queued' && result.queuedTargets?.length > 0) {
             scheduleExternalRetry({

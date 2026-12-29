@@ -28,6 +28,25 @@ const {
   classifyRecipient,
   scheduleExternalRetry,
 } = require('../smtp/outbound.service');
+const {
+  BYTES_PER_MB,
+  BYTES_PER_GB,
+  calculateEmailSizeBytes,
+  buildQuotaStatus,
+  getGlobalQuotaBytes,
+  updateGlobalQuotaBytes,
+  getMailboxUsedBytes,
+  assertMailboxHasSpace,
+  getMailboxStorageSummary,
+  getSystemStorageOverview,
+  triggerStorageAlertAsync,
+} = require('./storageQuota.service');
+const {
+  getSubscriptionForUser,
+  getBillingMailboxBreakdown,
+  getAllAdminSubscriptions,
+  updateTrialDurationMonths,
+} = require('./subscription.service');
 
 function stripHeaderLineBreaks(value) {
   return String(value || '').replace(/[\r\n]+/g, ' ').trim();
@@ -230,6 +249,7 @@ async function getEmails(req, res, next) {
       trashTotal,
       domainBuckets,
       mailboxBuckets,
+      workspaceSub,
     ] = await Promise.all([
       Email.find(filter)
         .select('-html -text -attachments.contentBase64 -attachments.storagePath -attachments.storageKey')
@@ -267,6 +287,9 @@ async function getEmails(req, res, next) {
         { $sort: { total: -1 } },
         { $limit: 40 },
       ]),
+      req.user.role === 'admin' || req.user.role === 'super_admin'
+        ? getSubscriptionForUser(req.user, { includeUsage: true })
+        : Promise.resolve(null),
     ]);
 
     const normalized = emails.map((item) => ({
@@ -275,9 +298,30 @@ async function getEmails(req, res, next) {
         Array.isArray(item.attachments) && item.attachments.some((a) => !a?.isInline),
     }));
 
+    const clientSubscription = workspaceSub
+      ? {
+          status: workspaceSub.status,
+          isBlocked: Boolean(workspaceSub.isBlocked),
+          isUnlimited: Boolean(workspaceSub.isUnlimited),
+          trialEndsAt: workspaceSub.trialEndsAt || null,
+          trialDaysLeft: workspaceSub.trialDaysLeft ?? null,
+          plan: workspaceSub.plan || null,
+          planStartedAt: workspaceSub.planStartedAt || null,
+          planExpiresAt: workspaceSub.planExpiresAt || null,
+          quotaBytes: workspaceSub.quotaBytes || 0,
+          usedBytes: workspaceSub.usedBytes || 0,
+          emailCount: workspaceSub.emailCount || 0,
+          percentUsed: workspaceSub.percentUsed || 0,
+          isWarning: Boolean(workspaceSub.isWarning),
+          isCritical: Boolean(workspaceSub.isCritical),
+          isFull: Boolean(workspaceSub.isFull),
+        }
+      : null;
+
     return res.json({
       emails: normalized,
       pagination: { page: pageNum, limit: limitNum, total, pages: Math.ceil(total / limitNum) },
+      subscription: clientSubscription,
       stats: {
         unreadInboxCount,
         starredTotal,
@@ -453,6 +497,24 @@ async function saveDraft(req, res, next) {
         incomingAttachments,
       });
 
+    const sizeBytes = calculateEmailSizeBytes({
+      subject: cleanSubject,
+      text: bodyText,
+      html: bodyHtml,
+      attachments,
+    });
+    const prevDraftBytes = existingDraft ? Number(existingDraft.sizeBytes) || 0 : 0;
+    try {
+      await assertMailboxHasSpace({
+        ownerAdminId,
+        mailboxAddress: senderEmail,
+        deltaBytes: sizeBytes - prevDraftBytes,
+      });
+    } catch (quotaErr) {
+      await Promise.allSettled(savedNewStoragePaths.map((p) => deleteAttachmentFile(p)));
+      throw quotaErr;
+    }
+
     const payload = {
       userId: ownerAdminId,
       domain: senderDomainName,
@@ -466,6 +528,7 @@ async function saveDraft(req, res, next) {
       text: bodyText,
       html: bodyHtml,
       attachments,
+      sizeBytes,
       folder: 'drafts',
       deliveryStatus: 'draft',
       deliveryError: '',
@@ -493,6 +556,7 @@ async function saveDraft(req, res, next) {
       await Promise.allSettled(removedStoragePaths.map((p) => deleteAttachmentFile(p)));
     }
 
+    triggerStorageAlertAsync({ ownerAdminId, mailboxAddress: senderEmail });
     return res.status(200).json({ draft: sanitizeEmailAttachmentsForClient(draftDoc) });
   } catch (err) {
     next(err);
@@ -547,6 +611,19 @@ async function sendEmail(req, res, next) {
     const ccList = parseAddressCsv(cc);
 
     const mailHtml = html || (text ? `<p>${escapeHtml(text).replace(/\n/g, '<br/>')}</p>` : '');
+    const sentSizeBytes = calculateEmailSizeBytes({
+      subject: cleanSubject,
+      text: text || '',
+      html: mailHtml,
+      attachments: storedAttachments,
+    });
+    const prevDraftBytes = existingDraft ? Number(existingDraft.sizeBytes) || 0 : 0;
+    await assertMailboxHasSpace({
+      ownerAdminId,
+      mailboxAddress: senderEmail,
+      deltaBytes: sentSizeBytes - prevDraftBytes,
+    });
+
     const nodemailerAttachments = await buildNodemailerAttachments(storedAttachments);
 
     const result = await sendDirectEmail({
@@ -583,6 +660,7 @@ async function sendEmail(req, res, next) {
       text: text || '',
       html: mailHtml,
       attachments: storedAttachments,
+      sizeBytes: sentSizeBytes,
       folder: 'sent',
       deliveryStatus: result.deliveryStatus,
       deliveryError: result.deliveryError,
@@ -591,6 +669,7 @@ async function sendEmail(req, res, next) {
     });
     // Ownership of newly persisted files now belongs to sentDoc
     savedNewStoragePaths = [];
+    triggerStorageAlertAsync({ ownerAdminId, mailboxAddress: senderEmail });
 
     if (removedDraftPaths.length > 0) {
       await Promise.allSettled(removedDraftPaths.map((p) => deleteAttachmentFile(p)));
@@ -684,6 +763,10 @@ async function deleteEmail(req, res, next) {
     }
 
     await deleteUnreferencedAttachmentFiles([deleted]);
+    triggerStorageAlertAsync({
+      ownerAdminId: deleted.userId,
+      mailboxAddress: deleted.mailboxAddress,
+    });
 
     return res.json({ message: 'Email permanently deleted' });
   } catch (err) {
@@ -944,6 +1027,17 @@ async function sendEmailWithAppPassword(req, res, next) {
     const mailHtml =
       (typeof html === 'string' && html.trim()) ||
       (text ? `<p>${escapeHtml(text).replace(/\n/g, '<br/>')}</p>` : '');
+    const sentSizeBytes = calculateEmailSizeBytes({
+      subject: cleanSubject,
+      text: String(text || ''),
+      html: mailHtml,
+      attachments: storedAttachments,
+    });
+    await assertMailboxHasSpace({
+      ownerAdminId,
+      mailboxAddress: senderEmail,
+      deltaBytes: sentSizeBytes,
+    });
     const nodemailerAttachments = await buildNodemailerAttachments(storedAttachments);
 
     const result = await sendDirectEmail({
@@ -980,6 +1074,7 @@ async function sendEmailWithAppPassword(req, res, next) {
       text: String(text || ''),
       html: mailHtml,
       attachments: storedAttachments,
+      sizeBytes: sentSizeBytes,
       folder: 'sent',
       deliveryStatus: result.deliveryStatus,
       deliveryError: result.deliveryError,
@@ -987,6 +1082,7 @@ async function sendEmailWithAppPassword(req, res, next) {
       date: new Date(),
     });
     savedNewStoragePaths = [];
+    triggerStorageAlertAsync({ ownerAdminId, mailboxAddress: senderEmail });
 
     if (result.deliveryStatus === 'queued' && result.queuedTargets?.length > 0) {
       scheduleExternalRetry({
@@ -1031,6 +1127,118 @@ async function sendEmailWithAppPassword(req, res, next) {
   }
 }
 
+async function getMyStorage(req, res, next) {
+  try {
+    const ownerAdminId = getWorkspaceOwnerId(req.user);
+    const ownAddress = getOwnMailboxAddress(req.user);
+    if (!ownerAdminId || !ownAddress) {
+      return res.status(400).json({ message: 'No mailbox assigned to this account.' });
+    }
+    const [sub, mailboxSummary] = await Promise.all([
+      getSubscriptionForUser(req.user, { includeUsage: true }),
+      getMailboxStorageSummary(ownerAdminId, ownAddress),
+    ]);
+    const workspaceMailboxes =
+      req.user.role === 'admin' ? await getBillingMailboxBreakdown(sub.owner || req.user) : [];
+    return res.json({
+      address: ownAddress,
+      subscription: {
+        status: sub.status,
+        isBlocked: Boolean(sub.isBlocked),
+        isUnlimited: Boolean(sub.isUnlimited),
+        trialEndsAt: sub.trialEndsAt || null,
+        trialDaysLeft: sub.trialDaysLeft ?? null,
+        plan: sub.plan || null,
+        planStartedAt: sub.planStartedAt || null,
+        planExpiresAt: sub.planExpiresAt || null,
+        quotaBytes: sub.quotaBytes || 0,
+        usedBytes: sub.usedBytes || 0,
+        emailCount: sub.emailCount || 0,
+        percentUsed: sub.percentUsed || 0,
+        isWarning: Boolean(sub.isWarning),
+        isCritical: Boolean(sub.isCritical),
+        isFull: Boolean(sub.isFull),
+      },
+      workspaceMailboxes,
+      storage: mailboxSummary,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function listAdminSubscriptions(req, res, next) {
+  try {
+    const overview = await getAllAdminSubscriptions();
+    return res.json(overview);
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function updateTrialSettings(req, res, next) {
+  try {
+    const months = Number(req.body?.trialDurationMonths);
+    if (!Number.isFinite(months) || months < 1 || months > 36) {
+      return res.status(400).json({ message: 'Trial duration must be between 1 and 36 months.' });
+    }
+    const updated = await updateTrialDurationMonths(months, req.user._id);
+    const overview = await getAllAdminSubscriptions();
+    return res.json({
+      message: `Default free trial updated to ${updated} month(s) for new Admins.`,
+      ...overview,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function getStorageSettings(req, res, next) {
+  try {
+    const overview = await getSystemStorageOverview();
+    return res.json(overview);
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function updateStorageSettings(req, res, next) {
+  try {
+    const { quotaGb, quotaMb, quotaBytes } = req.body || {};
+    let nextBytes = 0;
+    if (quotaBytes !== undefined && quotaBytes !== null && quotaBytes !== '') {
+      nextBytes = Number(quotaBytes);
+    } else if (quotaGb !== undefined && quotaGb !== null && quotaGb !== '') {
+      nextBytes = Number(quotaGb) * BYTES_PER_GB;
+    } else if (quotaMb !== undefined && quotaMb !== null && quotaMb !== '') {
+      nextBytes = Number(quotaMb) * BYTES_PER_MB;
+    } else {
+      return res.status(400).json({ message: 'Provide quotaGb or quotaMb.' });
+    }
+
+    if (!Number.isFinite(nextBytes) || nextBytes <= 0) {
+      return res.status(400).json({ message: 'Enter a valid positive storage quota.' });
+    }
+
+    await updateGlobalQuotaBytes(nextBytes, req.user._id);
+    const overview = await getSystemStorageOverview();
+    if (Array.isArray(overview.accounts)) {
+      for (const acc of overview.accounts) {
+        const emailDoc = await Email.findOne({ mailboxAddress: acc.address }).select('userId').lean();
+        if (emailDoc?.userId) {
+          triggerStorageAlertAsync({ ownerAdminId: emailDoc.userId, mailboxAddress: acc.address });
+        }
+      }
+    }
+    return res.json({
+      message: `Default storage quota updated to ${formatBytes(overview.defaultQuotaBytes)} for all mailboxes.`,
+      ...overview,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
 module.exports = {
   getEmails,
   getEmailById,
@@ -1042,4 +1250,9 @@ module.exports = {
   downloadAttachment,
   suggestRecipients,
   checkRecipient,
+  getMyStorage,
+  getStorageSettings,
+  updateStorageSettings,
+  listAdminSubscriptions,
+  updateTrialSettings,
 };

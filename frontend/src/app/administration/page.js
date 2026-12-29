@@ -10,6 +10,7 @@ import {
   MailPlus,
   CheckCircle2,
   Settings2,
+  HardDrive,
 } from 'lucide-react';
 import {
   authApi,
@@ -20,6 +21,8 @@ import {
 } from '@/lib/api';
 import { DomainManagerPanel } from '@/components/DomainManagerPanel';
 import { RoleAccountsPanel } from '@/components/RoleAccountsPanel';
+import { StorageSettingsPanel } from '@/components/StorageSettingsPanel';
+import { TrialExpiredGate } from '@/components/TrialExpiredGate';
 
 function isAdminRole(role) {
   return role === 'super_admin' || role === 'admin';
@@ -108,7 +111,9 @@ function AdministrationContent() {
         }
 
         setUser(resolvedUser);
-        await loadDomainSeed();
+        if (resolvedUser?.role === 'super_admin' || !resolvedUser?.subscription?.isBlocked) {
+          await loadDomainSeed();
+        }
       } catch {
         setAccessToken('');
         if (active) router.replace('/login');
@@ -138,6 +143,9 @@ function AdministrationContent() {
     }
     if (isAdminRole(role)) {
       items.push({ id: 'hrm', label: 'HRM', icon: Users });
+    }
+    if (role === 'super_admin') {
+      items.push({ id: 'storage', label: 'Plans & Storage', icon: HardDrive });
     }
     return items;
   }, [user]);
@@ -170,12 +178,26 @@ function AdministrationContent() {
     router.replace(`/administration?tab=${tabId}`, { scroll: false });
   }
 
+  const handleLogout = async () => {
+    try {
+      await authApi.logout();
+    } catch {
+      // ignore
+    }
+    setAccessToken('');
+    router.replace('/login');
+  };
+
   if (checkingAuth || !user) {
     return (
       <div className="flex h-[100dvh] items-center justify-center bg-[#f6f8fc] text-sm text-[#444746]">
         Loading Control Panel...
       </div>
     );
+  }
+
+  if (user.role !== 'super_admin' && user.subscription?.isBlocked) {
+    return <TrialExpiredGate user={user} onLogout={handleLogout} onActivated={(nextSub) => { if (nextSub) setUser((prev) => (prev ? { ...prev, subscription: nextSub } : prev)); else window.location.reload(); }} />;
   }
 
   const isAdmin = isAdminRole(user.role);
@@ -273,6 +295,10 @@ function AdministrationContent() {
             onNotice={showNotice}
             onUnauthorized={handleUnauthorized}
           />
+        )}
+
+        {activeTab === 'storage' && user.role === 'super_admin' && (
+          <StorageSettingsPanel onNotice={showNotice} />
         )}
       </main>
 

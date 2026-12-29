@@ -6,6 +6,10 @@ const Domain = require('../domains/domain.model');
 const RefreshToken = require('./refreshToken.model');
 const PasswordResetToken = require('./passwordResetToken.model');
 const { sendDirectEmail } = require('../smtp/outbound.service');
+const {
+  ensureAdminTrialStarted,
+  getSubscriptionForUser,
+} = require('../mail/subscription.service');
 const env = require('../../config/env');
 const { getWorkspaceOwnerId } = require('../../utils/authMiddleware');
 const {
@@ -38,8 +42,8 @@ async function revokeUserRefreshTokens(userId) {
   );
 }
 
-function serializeUser(user) {
-  return {
+function serializeUser(user, subscription = null) {
+  const base = {
     id: user._id,
     name: user.name,
     email: user.email,
@@ -51,6 +55,55 @@ function serializeUser(user) {
     catchAllDomains: user.catchAllDomains,
     theme: user.theme || 'default',
     createdAt: user.createdAt,
+  };
+  if (subscription) {
+    base.subscription = subscription;
+  }
+  return base;
+}
+
+async function buildClientSubscription(user) {
+  if (!user) return null;
+  if (user.role === 'super_admin') {
+    return {
+      status: 'unlimited',
+      isBlocked: false,
+      isUnlimited: true,
+      plan: null,
+      trialEndsAt: null,
+      trialDaysLeft: null,
+      quotaBytes: 0,
+      usedBytes: 0,
+      percentUsed: 0,
+    };
+  }
+  const includeUsage = user.role === 'admin';
+  const sub = await getSubscriptionForUser(user, { includeUsage });
+  if (user.role === 'admin') {
+    return {
+      status: sub.status,
+      isBlocked: Boolean(sub.isBlocked),
+      isUnlimited: Boolean(sub.isUnlimited),
+      lockReason: sub.lockReason || '',
+      firstLoginAt: sub.firstLoginAt || null,
+      trialEndsAt: sub.trialEndsAt || null,
+      trialDaysLeft: sub.trialDaysLeft ?? null,
+      plan: sub.plan || null,
+      planStartedAt: sub.planStartedAt || null,
+      planExpiresAt: sub.planExpiresAt || null,
+      quotaBytes: sub.quotaBytes || 0,
+      usedBytes: sub.usedBytes || 0,
+      emailCount: sub.emailCount || 0,
+      percentUsed: sub.percentUsed || 0,
+      isWarning: Boolean(sub.isWarning),
+      isCritical: Boolean(sub.isCritical),
+      isFull: Boolean(sub.isFull),
+    };
+  }
+  // Normal user / HRM only receives lock state (no pricing/plan details exposed)
+  return {
+    status: sub.isBlocked ? 'expired' : 'active',
+    isBlocked: Boolean(sub.isBlocked),
   };
 }
 
@@ -72,10 +125,11 @@ async function issueSession(user, req, res) {
 
   res.cookie('refreshToken', refreshToken, getRefreshCookieOptions());
 
+  const subscription = await buildClientSubscription(user);
   return {
     accessToken,
     token: accessToken,
-    user: serializeUser(user),
+    user: serializeUser(user, subscription),
   };
 }
 
@@ -90,6 +144,10 @@ async function login(req, res, next) {
     const user = await User.findOne({ email: normalizedEmail });
     if (!user || user.isActive === false || !(await user.comparePassword(String(password)))) {
       return res.status(401).json({ message: 'Invalid email or password' });
+    }
+
+    if (user.role === 'admin') {
+      await ensureAdminTrialStarted(user);
     }
 
     const session = await issueSession(user, req, res);
@@ -146,6 +204,10 @@ async function refresh(req, res) {
       ]);
       res.clearCookie('refreshToken', getClearRefreshCookieOptions());
       return res.status(401).json({ message: 'Refresh token reuse detected. Please sign in again.' });
+    }
+
+    if (user.role === 'admin' && (!user.firstLoginAt || !user.trialEndsAt)) {
+      await ensureAdminTrialStarted(user);
     }
 
     const session = await issueSession(user, req, res);
@@ -600,8 +662,16 @@ async function resetPassword(req, res, next) {
   }
 }
 
-async function getMe(req, res) {
-  return res.json({ user: serializeUser(req.user) });
+async function getMe(req, res, next) {
+  try {
+    if (req.user.role === 'admin' && (!req.user.firstLoginAt || !req.user.trialEndsAt)) {
+      await ensureAdminTrialStarted(req.user);
+    }
+    const subscription = await buildClientSubscription(req.user);
+    return res.json({ user: serializeUser(req.user, subscription) });
+  } catch (err) {
+    next(err);
+  }
 }
 
 async function updateTheme(req, res, next) {

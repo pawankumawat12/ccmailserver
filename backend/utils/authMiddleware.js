@@ -54,6 +54,33 @@ async function protect(req, res, next) {
       });
     }
 
+    // Enforce Admin workspace 3-month free trial / active plan (Super Admin is never blocked)
+    if (user.role !== 'super_admin') {
+      const isAllowedWhenExpired =
+        (req.baseUrl === '/api/auth' &&
+          ((req.method === 'GET' && req.path === '/me') ||
+            (req.method === 'POST' && req.path === '/logout') ||
+            (req.method === 'POST' && req.path === '/refresh') ||
+            (req.method === 'PATCH' && req.path === '/recovery-email'))) ||
+        (user.role === 'admin' &&
+          ((req.baseUrl === '/api/mail' && req.method === 'GET' && req.path === '/plans') ||
+            req.baseUrl === '/api/billing'));
+
+      if (!isAllowedWhenExpired) {
+        const { getSubscriptionForUser } = require('../modules/mail/subscription.service');
+        const sub = await getSubscriptionForUser(user, { includeUsage: false });
+        if (sub?.isBlocked) {
+          return res.status(403).json({
+            code: 'PLAN_REQUIRED',
+            message:
+              user.role === 'admin'
+                ? 'Your 3-month free trial has ended. Please select a storage plan to continue using CC Mail Server.'
+                : 'Your workspace free trial has ended. Please contact your Admin to activate a storage plan.',
+          });
+        }
+      }
+    }
+
     req.user = user;
     next();
   } catch {

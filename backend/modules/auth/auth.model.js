@@ -74,6 +74,68 @@ const userSchema = new mongoose.Schema(
       maxlength: 40,
       default: 'default',
     },
+    storageAlertsSent: {
+      at80: { type: Date, default: null },
+      at90: { type: Date, default: null },
+      at100: { type: Date, default: null },
+    },
+    firstLoginAt: {
+      type: Date,
+      default: null,
+    },
+    trialEndsAt: {
+      type: Date,
+      default: null,
+    },
+    activePlanId: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
+    },
+    activePlanName: {
+      type: String,
+      default: '',
+      trim: true,
+    },
+    activePlanStorageBytes: {
+      type: Number,
+      default: 0,
+    },
+    billingCycle: {
+      type: String,
+      default: '',
+      trim: true,
+    },
+    billingStatus: {
+      type: String,
+      default: '',
+      trim: true,
+    },
+    billingLocked: {
+      type: Boolean,
+      default: false,
+    },
+    billingLockReason: {
+      type: String,
+      default: '',
+      trim: true,
+    },
+    billingLastRefId: {
+      type: String,
+      default: '',
+      trim: true,
+    },
+    billingLastSyncedAt: {
+      type: Date,
+      default: null,
+    },
+    planStartedAt: {
+      type: Date,
+      default: null,
+    },
+    planExpiresAt: {
+      type: Date,
+      default: null,
+    },
   },
   { timestamps: true }
 );

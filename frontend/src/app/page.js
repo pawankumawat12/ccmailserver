@@ -36,6 +36,7 @@ import {
   ShieldCheck,
   Users,
   Settings2,
+  HardDrive,
 } from 'lucide-react';
 import {
   authApi,
@@ -81,6 +82,24 @@ const AppPasswordsModal = dynamic(
   () => import('@/components/AppPasswordsModal').then((m) => m.AppPasswordsModal),
   { ssr: false }
 );
+const StorageModal = dynamic(
+  () => import('@/components/StorageModal').then((m) => m.StorageModal),
+  { ssr: false }
+);
+const TrialExpiredGate = dynamic(
+  () => import('@/components/TrialExpiredGate').then((m) => m.TrialExpiredGate),
+  { ssr: false }
+);
+
+function formatCompactBytes(bytes = 0) {
+  const num = Math.max(0, Number(bytes) || 0);
+  const MB = 1024 * 1024;
+  const GB = 1024 * 1024 * 1024;
+  if (num < 1024) return `${Math.round(num)} B`;
+  if (num < MB) return `${(num / 1024).toFixed(1)} KB`;
+  if (num < GB) return `${(num / MB).toFixed(num < 10 * MB ? 1 : 0)} MB`;
+  return `${(num / GB).toFixed(num % GB === 0 ? 0 : 2)} GB`;
+}
 
 function isAdminRole(role) {
   return role === 'super_admin' || role === 'admin';
@@ -203,6 +222,7 @@ export default function GmailStyleMailPage() {
   const [showCompose, setShowCompose] = useState(false);
   const [showChangePassword, setShowChangePassword] = useState(false);
   const [showAppPasswords, setShowAppPasswords] = useState(false);
+  const [showStorageModal, setShowStorageModal] = useState(false);
   const [composeDraft, setComposeDraft] = useState(null);
   const [confirmState, setConfirmState] = useState(null);
   const [confirmLoading, setConfirmLoading] = useState(false);
@@ -343,6 +363,14 @@ export default function GmailStyleMailPage() {
         ...prev,
         ...(res.stats || {}),
       }));
+      if (res.subscription) {
+        setUser((prev) => {
+          if (!prev) return prev;
+          const prevJson = JSON.stringify(prev.subscription || null);
+          const nextJson = JSON.stringify(res.subscription);
+          return prevJson === nextJson ? prev : { ...prev, subscription: res.subscription };
+        });
+      }
     } catch (err) {
       if (err.status === 401) {
         setAccessToken('');
@@ -386,6 +414,9 @@ export default function GmailStyleMailPage() {
           return;
         }
         setUser(resolvedUser);
+        if (resolvedUser?.role !== 'super_admin' && resolvedUser?.subscription?.isBlocked) {
+          return;
+        }
         if (typeof window !== 'undefined') {
           const userKey = resolvedUser?.id || 'local';
           const savedCustom = localStorage.getItem(`ccmail_custom_bg_${userKey}`) || '';
@@ -412,13 +443,17 @@ export default function GmailStyleMailPage() {
     };
   }, [router, loadDomains]);
 
-  useEffect(() => {
-    if (!user) return;
-    loadEmails();
-  }, [user, loadEmails]);
+  const isWorkspaceBlocked =
+    Boolean(user) && user.role !== 'super_admin' && Boolean(user.subscription?.isBlocked);
+  const userIdKey = user?.id || '';
 
   useEffect(() => {
-    if (!user) return;
+    if (!userIdKey || isWorkspaceBlocked) return;
+    loadEmails();
+  }, [userIdKey, isWorkspaceBlocked, loadEmails]);
+
+  useEffect(() => {
+    if (!userIdKey || isWorkspaceBlocked) return;
     const token = getAccessToken();
     if (!token) return;
 
@@ -467,7 +502,7 @@ export default function GmailStyleMailPage() {
     return () => {
       socket.disconnect();
     };
-  }, [user, showToast]);
+  }, [userIdKey, isWorkspaceBlocked, showToast]);
 
   const handleSelectEmail = useCallback(
     async (item) => {
@@ -771,6 +806,23 @@ export default function GmailStyleMailPage() {
     );
   }
 
+  if (user.role !== 'super_admin' && user.subscription?.isBlocked) {
+    return (
+      <TrialExpiredGate
+        user={user}
+        onLogout={handleLogout}
+        onActivated={(nextSub) => {
+          if (nextSub) {
+            setUser((prev) => (prev ? { ...prev, subscription: nextSub } : prev));
+            loadDomains();
+          } else {
+            window.location.reload();
+          }
+        }}
+      />
+    );
+  }
+
   const isSuperAdmin = user?.role === 'super_admin';
   const isAdmin = isAdminRole(user?.role);
   const isHrm = user?.role === 'hrm';
@@ -960,6 +1012,82 @@ export default function GmailStyleMailPage() {
                     : 'Private mailbox session'}
             </div>
           </div>
+
+          {/* Admin-only Plan & Storage card (hidden from regular users, HRM, and Super Admin) */}
+          {user.role === 'admin' && (() => {
+            const sub = user.subscription || {};
+            const isTrial = sub.status === 'trial';
+            const isActivePlan = sub.status === 'active';
+            const subBarColor =
+              sub.isFull || sub.isCritical
+                ? 'bg-[#c5221f]'
+                : sub.isWarning
+                  ? 'bg-[#f29900]'
+                  : isDarkShell
+                    ? 'bg-white'
+                    : 'bg-[#0b57d0]';
+            return (
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileSidebarOpen(false);
+                  setShowStorageModal(true);
+                }}
+                className={`mt-3 w-full rounded-2xl border px-3 py-2.5 text-left transition ${
+                  isDarkShell
+                    ? 'border-white/20 bg-white/10 text-white hover:bg-white/20'
+                    : isTrial
+                      ? 'border-[#c4eed0] bg-[#e6f4ea]/70 text-[#137333] hover:bg-[#e6f4ea]'
+                      : sub.isFull || sub.isCritical
+                        ? 'border-[#f2b8b5] bg-[#fce8e6]/70 text-[#b3261e] hover:bg-[#fce8e6]'
+                        : sub.isWarning
+                          ? 'border-[#fdd663] bg-[#fef7e0]/80 text-[#b06000] hover:bg-[#fef7e0]'
+                          : 'border-[#e0e3eb] bg-[#f8fafd] text-[#444746] hover:bg-[#eef2f6]'
+                }`}
+                title="View Admin plan & workspace storage"
+              >
+                <div className="flex items-center justify-between gap-2 text-[11px] font-semibold">
+                  <span className="inline-flex items-center gap-1.5">
+                    <HardDrive className="h-3.5 w-3.5" />
+                    {isTrial ? 'Free Trial' : sub.plan?.name || 'Storage Plan'}
+                  </span>
+                  <span>
+                    {isTrial
+                      ? sub.trialDaysLeft !== null && sub.trialDaysLeft !== undefined
+                        ? `${sub.trialDaysLeft}d left`
+                        : 'Active'
+                      : `${sub.percentUsed || 0}%`}
+                  </span>
+                </div>
+                {isActivePlan && (
+                  <div
+                    className={`mt-1.5 h-1.5 w-full overflow-hidden rounded-full ${
+                      isDarkShell ? 'bg-white/25' : 'bg-[#dadce0]'
+                    }`}
+                  >
+                    <div
+                      className={`h-full rounded-full transition-all duration-300 ${subBarColor}`}
+                      style={{
+                        width: `${Math.max(
+                          sub.usedBytes > 0 ? 1.5 : 0,
+                          Math.min(100, sub.percentUsed || 0)
+                        )}%`,
+                      }}
+                    />
+                  </div>
+                )}
+                <div
+                  className={`mt-1 text-[11px] ${
+                    isDarkShell ? 'text-white/85' : isTrial ? 'text-[#137333]/90' : 'text-[#5f6368]'
+                  }`}
+                >
+                  {isTrial
+                    ? `Unlimited • ${formatCompactBytes(sub.usedBytes)} used`
+                    : `${formatCompactBytes(sub.usedBytes)} of ${formatCompactBytes(sub.quotaBytes)} used`}
+                </div>
+              </button>
+            );
+          })()}
         </div>
       </div>
     </div>
@@ -2036,6 +2164,21 @@ export default function GmailStyleMailPage() {
           isOpen={showAppPasswords}
           onClose={() => setShowAppPasswords(false)}
           userEmail={ownMailboxAddress}
+        />
+      )}
+
+      {user.role === 'admin' && showStorageModal && (
+        <StorageModal
+          isOpen={showStorageModal}
+          onClose={() => setShowStorageModal(false)}
+          userEmail={ownMailboxAddress}
+          onSubscriptionChanged={(nextSub) =>
+            setUser((prev) => (prev ? { ...prev, subscription: nextSub } : prev))
+          }
+          onDeleted={(deletedId) => {
+            setSelectedEmail((prev) => (prev?._id === deletedId ? null : prev));
+            loadEmailsRef.current?.();
+          }}
         />
       )}
       </div>

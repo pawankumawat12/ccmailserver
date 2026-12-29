@@ -606,6 +606,7 @@ async function createMailbox(req, res, next) {
       password,
       role: 'user',
       adminUserId: ownerAdminId,
+      createdBy: req.user._id,
       mailboxAddress: address,
       mustChangePassword: true,
     });

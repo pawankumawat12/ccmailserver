@@ -5,16 +5,21 @@ const { Server } = require('socket.io');
 const app = require('./app');
 const { connectDB } = require('./config/db');
 const { verifyAccessToken } = require('./utils/tokens');
-const { canManageMailboxes } = require('./utils/authMiddleware');
+const { canManageMailboxes, getWorkspaceOwnerId } = require('./utils/authMiddleware');
+const { getSubscriptionForUser } = require('./modules/mail/subscription.service');
 const User = require('./modules/auth/auth.model');
 const { syncAdminFromEnv } = require('./scripts/seedAdmin');
 const { logStorageStatus } = require('./modules/mail/attachment.storage');
+const { backfillMissingEmailSizes } = require('./modules/mail/storageQuota.service');
 const { startSmtpServer, startSmtpSubmissionServer } = require('./modules/smtp/smtp.service');
 
 async function bootstrap() {
   await connectDB();
   await syncAdminFromEnv();
   logStorageStatus();
+  backfillMissingEmailSizes().catch((err) => {
+    console.warn('[Storage] Backfill warning:', err.message);
+  });
 
   const server = http.createServer(app);
   const io = new Server(server, {
@@ -30,13 +35,19 @@ async function bootstrap() {
       if (!token) return next(new Error('Unauthorized'));
       const decoded = verifyAccessToken(token);
       const user = await User.findById(decoded.userId).select(
-        'email role mailboxAddress isActive mustChangePassword tokenVersion'
+        'email role adminUserId createdBy mailboxAddress isActive mustChangePassword tokenVersion firstLoginAt trialEndsAt activePlanId planExpiresAt'
       );
       if (!user || user.isActive === false || user.mustChangePassword) {
         return next(new Error('Unauthorized'));
       }
       if ((decoded.tv ?? 0) !== (user.tokenVersion ?? 0)) {
         return next(new Error('Unauthorized'));
+      }
+      if (user.role !== 'super_admin') {
+        const sub = await getSubscriptionForUser(user, { includeUsage: false });
+        if (sub?.isBlocked) {
+          return next(new Error('Plan required'));
+        }
       }
 
       socket.userId = String(user._id);

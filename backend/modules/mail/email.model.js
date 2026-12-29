@@ -55,6 +55,7 @@ const emailSchema = new mongoose.Schema(
     text: { type: String, default: '' },
     html: { type: String, default: '' },
     attachments: { type: [attachmentSchema], default: [] },
+    sizeBytes: { type: Number, default: 0, index: true },
     folder: {
       type: String,
       enum: ['inbox', 'sent', 'drafts', 'trash'],

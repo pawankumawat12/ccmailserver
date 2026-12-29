@@ -23,15 +23,15 @@ export async function refreshSession() {
       });
       if (!res.ok) {
         setAccessToken('');
-        return { token: '', user: null };
+        return { token: '', user: null, status: res.status };
       }
       const data = await res.json().catch(() => ({}));
       const nextToken = data.accessToken || data.token || '';
       setAccessToken(nextToken);
-      return { token: nextToken, user: data.user || null };
+      return { token: nextToken, user: data.user || null, status: res.status };
     } catch {
       setAccessToken('');
-      return { token: '', user: null };
+      return { token: '', user: null, networkError: true };
     } finally {
       refreshInFlight = null;
     }
@@ -280,6 +280,55 @@ export const mailApi = {
   update: (id, payload) =>
     apiRequest(`/api/mail/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
   remove: (id) => apiRequest(`/api/mail/${id}`, { method: 'DELETE' }),
+  getStorage: () => apiRequest('/api/mail/storage'),
+  getStorageSettings: () => apiRequest('/api/mail/storage/settings'),
+  updateStorageSettings: (payload) =>
+    apiRequest('/api/mail/storage/settings', {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+};
+
+export const storagePlansApi = {
+  listActive: () => apiRequest('/api/mail/plans'),
+  listAdmin: () => apiRequest('/api/mail/plans/admin'),
+  create: (payload) =>
+    apiRequest('/api/mail/plans', { method: 'POST', body: JSON.stringify(payload) }),
+  update: (id, payload) =>
+    apiRequest(`/api/mail/plans/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+  remove: (id) => apiRequest(`/api/mail/plans/${id}`, { method: 'DELETE' }),
+};
+
+export const subscriptionsApi = {
+  listAdmins: () => apiRequest('/api/mail/subscriptions/admins'),
+  updateTrialSettings: (trialDurationMonths) =>
+    apiRequest('/api/mail/subscriptions/settings', {
+      method: 'PATCH',
+      body: JSON.stringify({ trialDurationMonths }),
+    }),
+};
+
+export const closedCircuitBillingApi = {
+  getPlans: ({ refresh = false } = {}) =>
+    apiRequest(refresh ? '/api/billing/plans?refresh=1' : '/api/billing/plans'),
+  getTrialSettings: ({ refresh = false } = {}) =>
+    apiRequest(refresh ? '/api/billing/trial-settings?refresh=1' : '/api/billing/trial-settings'),
+  createCheckoutSession: (payload) =>
+    apiRequest('/api/billing/checkout-session', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  getCheckoutStatus: (params = {}) => {
+    const qs = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && v !== '') qs.set(k, String(v));
+    });
+    return apiRequest(`/api/billing/checkout-status?${qs.toString()}`);
+  },
+  syncStatus: () =>
+    apiRequest('/api/billing/sync-status', {
+      method: 'POST',
+    }),
 };
 
 export async function downloadAttachmentFile(emailId, attachmentId, filename) {
