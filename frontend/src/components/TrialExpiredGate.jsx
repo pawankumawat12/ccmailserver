@@ -58,6 +58,17 @@ export function TrialExpiredGate({ user, onLogout, onActivated }) {
   }, [isAdmin]);
 
   const hasAnyYearly = plans.some((p) => p.priceYearly !== null && p.priceYearly !== undefined);
+  const adminTrialMonths = (() => {
+    const sub = user?.subscription;
+    if (sub?.firstLoginAt && sub?.trialEndsAt) {
+      const start = new Date(sub.firstLoginAt);
+      const end = new Date(sub.trialEndsAt);
+      const months =
+        (end.getFullYear() - start.getFullYear()) * 12 + (end.getMonth() - start.getMonth());
+      if (Number.isFinite(months) && months >= 1 && months <= 36) return months;
+    }
+    return trialMonths;
+  })();
 
   return (
     <div className="flex min-h-[100dvh] items-center justify-center bg-[#f0f4f9] px-4 py-8">
@@ -68,8 +79,8 @@ export function TrialExpiredGate({ user, onLogout, onActivated }) {
           </div>
           <h1 className="text-xl font-semibold text-[#1f1f1f] sm:text-2xl">
             {isAdmin
-              ? trialMonths
-                ? `Your ${trialMonths}-Month Free Trial Has Ended`
+              ? adminTrialMonths
+                ? `Your ${adminTrialMonths}-Month Free Trial Has Ended`
                 : 'Your Free Trial Has Ended'
               : 'Workspace Access Paused'}
           </h1>

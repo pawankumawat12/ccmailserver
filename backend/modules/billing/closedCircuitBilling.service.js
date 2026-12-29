@@ -2,8 +2,8 @@ const crypto = require('crypto');
 const mongoose = require('mongoose');
 const env = require('../../config/env');
 
-const PLANS_CACHE_TTL_MS = 2 * 60 * 1000;
-const TRIAL_CACHE_TTL_MS = 5 * 60 * 1000;
+const PLANS_CACHE_TTL_MS = 30 * 1000;
+const TRIAL_CACHE_TTL_MS = 30 * 1000;
 const STATUS_SYNC_TTL_MS = 60 * 1000;
 const REQUEST_TIMEOUT_MS = 8000;
 const BYTES_PER_GB = 1024 * 1024 * 1024;
@@ -382,6 +382,45 @@ async function applyWebhookSubscriptionUpdate(payload = {}) {
   return admin;
 }
 
+/**
+ * One-time non-blocking startup sync: pushes ALL active Admins who have already
+ * completed first login (`mustChangePassword !== true`) to Closed Circuit along with
+ * their combined workspace `usedStorageBytes`, skipping `Setup pending` Admins.
+ * Idempotent on Closed Circuit — existing trialEndsAt dates are never reset.
+ */
+async function syncExistingAdminsToClosedCircuit() {
+  if (!isConfigured()) return { synced: 0, total: 0, skipped: true };
+
+  const User = require('../auth/auth.model');
+  const { getWorkspaceUsedBytesForAdmin } = require('../mail/subscription.service');
+
+  const admins = await User.find({
+    role: 'admin',
+    isActive: { $ne: false },
+    mustChangePassword: { $ne: true },
+  });
+
+  let synced = 0;
+  for (const admin of admins) {
+    try {
+      const usage = await getWorkspaceUsedBytesForAdmin(admin).catch(() => ({ usedBytes: 0 }));
+      await registerAdminFirstLogin(admin, { usedStorageBytes: usage.usedBytes });
+      await syncAdminStatus(admin, { usedStorageBytes: usage.usedBytes, force: true });
+      synced += 1;
+    } catch (err) {
+      console.warn(
+        `[CC Billing] Startup sync skipped for ${admin.email}:`,
+        err.message
+      );
+    }
+  }
+
+  console.log(
+    `[CC Billing] Synced ${synced}/${admins.length} logged-in Admin(s) with Closed Circuit.`
+  );
+  return { synced, total: admins.length, skipped: false };
+}
+
 function invalidateCaches() {
   plansCache = { items: null, fetchedAt: 0 };
   trialCache = { months: null, fetchedAt: 0 };
@@ -394,6 +433,7 @@ module.exports = {
   fetchActivePlans,
   registerAdminFirstLogin,
   syncAdminStatus,
+  syncExistingAdminsToClosedCircuit,
   createCheckoutSession,
   fetchCheckoutStatus,
   verifyWebhookSignature,

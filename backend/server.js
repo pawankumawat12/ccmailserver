@@ -11,6 +11,7 @@ const User = require('./modules/auth/auth.model');
 const { syncAdminFromEnv } = require('./scripts/seedAdmin');
 const { logStorageStatus } = require('./modules/mail/attachment.storage');
 const { backfillMissingEmailSizes } = require('./modules/mail/storageQuota.service');
+const { syncExistingAdminsToClosedCircuit } = require('./modules/billing/closedCircuitBilling.service');
 const { startSmtpServer, startSmtpSubmissionServer } = require('./modules/smtp/smtp.service');
 
 async function bootstrap() {
@@ -19,6 +20,9 @@ async function bootstrap() {
   logStorageStatus();
   backfillMissingEmailSizes().catch((err) => {
     console.warn('[Storage] Backfill warning:', err.message);
+  });
+  syncExistingAdminsToClosedCircuit().catch((err) => {
+    console.warn('[CC Billing] Startup sync warning:', err.message);
   });
 
   const server = http.createServer(app);

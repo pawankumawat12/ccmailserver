@@ -136,6 +136,16 @@ export function StorageModal({ isOpen, onClose, userEmail, onSubscriptionChanged
   }
 
   const isTrial = subscription?.status === 'trial';
+  const adminTrialMonths = (() => {
+    if (subscription?.firstLoginAt && subscription?.trialEndsAt) {
+      const start = new Date(subscription.firstLoginAt);
+      const end = new Date(subscription.trialEndsAt);
+      const months =
+        (end.getFullYear() - start.getFullYear()) * 12 + (end.getMonth() - start.getMonth());
+      if (Number.isFinite(months) && months >= 1 && months <= 36) return months;
+    }
+    return trialMonths;
+  })();
   const isActivePlan = subscription?.status === 'active';
   const usedBytes = Number(subscription?.usedBytes ?? data?.usedBytes) || 0;
   const quotaBytes = Number(subscription?.quotaBytes) || 0;
@@ -266,8 +276,8 @@ export function StorageModal({ isOpen, onClose, userEmail, onSubscriptionChanged
                   {isTrial && (
                     <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#d3e3fd] bg-[#e8f0fe]/70 px-4 py-3">
                       <div className="text-xs text-[#0b57d0]">
-                        {trialMonths
-                          ? `After your ${trialMonths}-month free trial, select a storage plan to continue uninterrupted access.`
+                        {adminTrialMonths
+                          ? `After your ${adminTrialMonths}-month free trial, select a storage plan to continue uninterrupted access.`
                           : 'After your free trial, select a storage plan to continue uninterrupted access.'}
                       </div>
                       <button
@@ -302,8 +312,8 @@ export function StorageModal({ isOpen, onClose, userEmail, onSubscriptionChanged
                                     ? ` (ends ${formatShortDate(subscription.trialEndsAt)})`
                                     : ''
                                 }.`
-                              : trialMonths
-                                ? `${trialMonths}-month unlimited trial active.`
+                              : adminTrialMonths
+                                ? `${adminTrialMonths}-month unlimited trial active.`
                                 : 'Unlimited free trial active.'}
                           </p>
                         </div>
