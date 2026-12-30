@@ -8,6 +8,12 @@ const domainSchema = new mongoose.Schema(
       required: true,
       index: true,
     },
+    createdBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
+      index: true,
+    },
     domain: {
       type: String,
       required: true,
@@ -47,6 +53,7 @@ const domainSchema = new mongoose.Schema(
 );
 
 domainSchema.index({ userId: 1, createdAt: 1 });
+domainSchema.index({ userId: 1, createdBy: 1, createdAt: 1 });
 domainSchema.index({ userId: 1, domain: 1 });
 
 module.exports = mongoose.model('Domain', domainSchema);

@@ -30,6 +30,52 @@ function buildMailboxScopeFilter(reqUser, ownerAdminId, extra = {}) {
   return filter;
 }
 
+/**
+ * Strictly isolates domains per owner:
+ * - super_admin -> ALL domains (own + legacy null + every Admin's domains)
+ * - admin       -> ONLY domains created by THAT Admin (default/legacy closedcircuit.in is HIDDEN)
+ * - hrm         -> ONLY domains created by their creator Admin (or Super Admin if created by SA)
+ */
+async function buildDomainScopeFilter(reqUser, ownerAdminId, extra = {}) {
+  const filter = { userId: ownerAdminId, ...extra };
+  if (!reqUser || reqUser.role === 'super_admin') {
+    return filter;
+  }
+  if (reqUser.role === 'admin') {
+    filter.createdBy = reqUser._id;
+    return filter;
+  }
+  if (reqUser.role === 'hrm') {
+    if (!reqUser.createdBy) {
+      filter._id = { $in: [] };
+      return filter;
+    }
+    const creator = await User.findById(reqUser.createdBy).select('_id role').lean();
+    if (!creator) {
+      filter._id = { $in: [] };
+      return filter;
+    }
+    if (creator.role === 'super_admin') {
+      // Super Admin's HRM sees Super Admin's domains (including legacy createdBy: null)
+      const saOrLegacy = [
+        { createdBy: creator._id },
+        { createdBy: null },
+        { createdBy: { $exists: false } },
+      ];
+      if (filter.$and) {
+        filter.$and.push({ $or: saOrLegacy });
+      } else {
+        filter.$and = [{ $or: saOrLegacy }];
+      }
+      return filter;
+    }
+    filter.createdBy = creator._id;
+    return filter;
+  }
+  filter._id = { $in: [] };
+  return filter;
+}
+
 function isLocalTestDomainName(domain) {
   const clean = String(domain || '').trim().toLowerCase();
   return clean === 'local.test' || clean.endsWith('.test') || clean.endsWith('.local');
@@ -219,7 +265,7 @@ async function listDomains(req, res, next) {
     const mPage = Math.max(1, Number(req.query.mailboxPage) || 1);
     const mLimit = Math.min(300, Math.max(1, Number(req.query.mailboxLimit) || 100));
 
-    const domainFilter = { userId: ownerAdminId };
+    const domainFilter = await buildDomainScopeFilter(req.user, ownerAdminId);
     if (exactDomainId) {
       domainFilter._id = new mongoose.Types.ObjectId(exactDomainId);
     } else if (exactDomain) {
@@ -338,6 +384,7 @@ async function createDomain(req, res, next) {
     const keys = generateDkimKeyPair();
     const domainDoc = await Domain.create({
       userId: ownerAdminId,
+      createdBy: req.user._id,
       domain: rawDomain,
       mailHost: rawHost || sharedMxHost || `mail.${rawDomain}`,
       dkimSelector: 'default',
@@ -371,7 +418,9 @@ async function updateDomain(req, res, next) {
     }
 
     const ownerAdminId = getWorkspaceOwnerId(req.user);
-    const domainDoc = await Domain.findOne({ _id: req.params.id, userId: ownerAdminId });
+    const domainDoc = await Domain.findOne(
+      await buildDomainScopeFilter(req.user, ownerAdminId, { _id: req.params.id })
+    );
     if (!domainDoc) return res.status(404).json({ message: 'Domain not found' });
     if (isDefaultPrimaryDomain(domainDoc.domain)) {
       return res.status(400).json({
@@ -402,7 +451,7 @@ async function rotateDkim(req, res, next) {
     const ownerAdminId = getWorkspaceOwnerId(req.user);
     const keys = generateDkimKeyPair();
     const updated = await Domain.findOneAndUpdate(
-      { _id: req.params.id, userId: ownerAdminId },
+      await buildDomainScopeFilter(req.user, ownerAdminId, { _id: req.params.id }),
       {
         $set: {
           dkimPublicKey: keys.publicKeyBase64,
@@ -426,7 +475,9 @@ async function verifyDomainDns(req, res, next) {
     }
 
     const ownerAdminId = getWorkspaceOwnerId(req.user);
-    const domainDoc = await Domain.findOne({ _id: req.params.id, userId: ownerAdminId });
+    const domainDoc = await Domain.findOne(
+      await buildDomainScopeFilter(req.user, ownerAdminId, { _id: req.params.id })
+    );
     if (!domainDoc) return res.status(404).json({ message: 'Domain not found' });
 
     const report = await runLiveDnsCheck(domainDoc);
@@ -475,7 +526,9 @@ async function deleteDomain(req, res, next) {
     }
 
     const ownerAdminId = getWorkspaceOwnerId(req.user);
-    const domainDoc = await Domain.findOne({ _id: req.params.id, userId: ownerAdminId });
+    const domainDoc = await Domain.findOne(
+      await buildDomainScopeFilter(req.user, ownerAdminId, { _id: req.params.id })
+    );
     if (!domainDoc) return res.status(404).json({ message: 'Domain not found' });
     if (isDefaultPrimaryDomain(domainDoc.domain)) {
       return res.status(400).json({
@@ -516,10 +569,9 @@ async function bulkDeleteDomains(req, res, next) {
     }
 
     const ownerAdminId = getWorkspaceOwnerId(req.user);
-    const domainDocs = await Domain.find({
-      _id: { $in: uniqueValidIds },
-      userId: ownerAdminId,
-    });
+    const domainDocs = await Domain.find(
+      await buildDomainScopeFilter(req.user, ownerAdminId, { _id: { $in: uniqueValidIds } })
+    );
     if (domainDocs.length === 0) {
       return res.status(404).json({ message: 'No matching domains found' });
     }
@@ -577,7 +629,9 @@ async function createMailbox(req, res, next) {
     }
 
     const ownerAdminId = getWorkspaceOwnerId(req.user);
-    const domainDoc = await Domain.findOne({ _id: domainId, userId: ownerAdminId });
+    const domainDoc = await Domain.findOne(
+      await buildDomainScopeFilter(req.user, ownerAdminId, { _id: domainId })
+    );
     if (!domainDoc) return res.status(404).json({ message: 'Domain not found' });
 
     if (!isLocalTestDomainName(domainDoc.domain)) {

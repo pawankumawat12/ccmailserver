@@ -15,16 +15,23 @@ async function ensurePrimaryDomain(superAdminId) {
 
   const existing = await Domain.findOne({ domain: domainName });
   if (existing) {
+    let changed = false;
     if (String(existing.userId) !== String(superAdminId)) {
       existing.userId = superAdminId;
-      await existing.save();
+      changed = true;
     }
+    if (!existing.createdBy) {
+      existing.createdBy = superAdminId;
+      changed = true;
+    }
+    if (changed) await existing.save();
     return existing;
   }
 
   const keys = generateDkimKeyPair();
   const created = await Domain.create({
     userId: superAdminId,
+    createdBy: superAdminId,
     domain: domainName,
     mailHost: env.smtpSharedMxHost || `mail.${domainName}`,
     dkimSelector: 'default',
