@@ -570,15 +570,24 @@ export default function GmailStyleMailPage() {
 
   useEffect(() => {
     function onKeyDown(e) {
-      const tag = e.target?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.metaKey || e.ctrlKey) {
+      const target = e.target;
+      const tag = target?.tagName;
+      if (
+        tag === 'INPUT' ||
+        tag === 'TEXTAREA' ||
+        tag === 'SELECT' ||
+        target?.isContentEditable ||
+        e.metaKey ||
+        e.ctrlKey ||
+        e.altKey
+      ) {
         return;
       }
 
       if (e.key === '/') {
         e.preventDefault();
         searchInputRef.current?.focus();
-      } else if (e.key === 'c') {
+      } else if (e.key === 'c' && !showCompose) {
         e.preventDefault();
         setComposeDraft(null);
         setShowCompose(true);
@@ -589,7 +598,7 @@ export default function GmailStyleMailPage() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [selectedEmail, splitPane]);
+  }, [selectedEmail, splitPane, showCompose]);
 
   function toggleRowSelection(id, e) {
     if (e) e.stopPropagation();
